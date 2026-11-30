@@ -1,0 +1,10 @@
+{
+  "name": "MAS Uswatun Hasanah",
+  "description": "Sistem informasi dan portal akademik sekolah modern terpadu dengan PPDB online, presensi digital, manajemen nilai, perpustakaan, Bimbingan Konseling, assessment siswa, peta kampus, dan notifikasi real-time.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
