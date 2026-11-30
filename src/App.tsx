@@ -111,6 +111,7 @@ export default function App() {
   useEffect(() => {
     let active = true;
     let ws: WebSocket | null = null;
+    let consecutiveFailures = 0;
 
     const connect = () => {
       if (!active) return;
@@ -119,6 +120,7 @@ export default function App() {
 
       ws.onopen = () => {
         if (!active) return;
+        consecutiveFailures = 0;
         setWsConnected(true);
       };
 
@@ -154,7 +156,10 @@ export default function App() {
       ws.onclose = () => {
         if (!active) return;
         setWsConnected(false);
-        reconnectTimerRef.current = window.setTimeout(connect, 2500);
+        consecutiveFailures += 1;
+        if (consecutiveFailures <= 3) {
+          reconnectTimerRef.current = window.setTimeout(connect, 2500 * consecutiveFailures);
+        }
       };
     };
 

@@ -282,17 +282,39 @@ export function PortalAuthGate({
         onAuthenticated(data.token, data.user);
       } else if (mode === 'admin') {
         if (!adminStatus.adminClaimed && !adminStatus.hasEnvAdminPasscode) {
-          const data = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/claim-admin', {
-            method: 'POST',
-            body: { name: name || `Administrator ${SCHOOL_NAME}`, password },
-          });
-          onAuthenticated(data.token, data.user);
+          try {
+            const data = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/claim-admin', {
+              method: 'POST',
+              body: { name: name || `Administrator ${SCHOOL_NAME}`, password },
+            });
+            onAuthenticated(data.token, data.user);
+          } catch (claimErr) {
+            const msg = claimErr instanceof Error ? claimErr.message : '';
+            if (msg.includes('sudah diklaim') || msg.includes('environment')) {
+              setAdminStatus((prev) => ({ ...prev, adminClaimed: true }));
+              const loginData = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/login', {
+                method: 'POST',
+                body: { mode: 'admin', password },
+              });
+              onAuthenticated(loginData.token, loginData.user);
+              return;
+            }
+            throw claimErr;
+          }
         } else {
-          const data = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/login', {
-            method: 'POST',
-            body: { mode: 'admin', password },
-          });
-          onAuthenticated(data.token, data.user);
+          try {
+            const data = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/login', {
+              method: 'POST',
+              body: { mode: 'admin', password },
+            });
+            onAuthenticated(data.token, data.user);
+          } catch (loginErr) {
+            const msg = loginErr instanceof Error ? loginErr.message : '';
+            if (msg.includes('Belum ada kata sandi Admin')) {
+              setAdminStatus({ adminClaimed: false, hasEnvAdminPasscode: false });
+            }
+            throw loginErr;
+          }
         }
       } else {
         const data = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/login', {

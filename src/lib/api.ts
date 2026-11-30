@@ -22,6 +22,11 @@ export async function apiRequest<T>(
 
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) {
+    if (res.status === 404 && !data.error) {
+      throw new Error(
+        'Endpoint API belum aktif (404). Pastikan server backend aktif atau deploy ulang dengan konfigurasi api/ dan vercel.json.'
+      );
+    }
     throw new Error(data.error || `Permintaan gagal (${res.status})`);
   }
   return data;

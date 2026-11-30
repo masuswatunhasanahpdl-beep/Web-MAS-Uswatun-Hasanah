@@ -32,9 +32,26 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
+const IS_VERCEL = process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
 
-// Ephemeral fallback secret per process boot if SESSION_SECRET is unset (never hardcoded)
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+// Deterministic per-deployment fallback only on stateless Vercel serverless if SESSION_SECRET is unset;
+// ephemeral cryptographic secret per boot elsewhere.
+function resolveSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16) {
+    return process.env.SESSION_SECRET.trim();
+  }
+  if (IS_VERCEL) {
+    const seed =
+      process.env.VERCEL_PROJECT_ID ||
+      process.env.VERCEL_GIT_REPO_ID ||
+      process.env.VERCEL_URL ||
+      'vercel-deployment-secret';
+    return crypto.createHmac('sha256', 'mas-uswatun-hasanah-session').update(seed).digest('hex');
+  }
+  return crypto.randomBytes(32).toString('hex');
+}
+
+const SESSION_SECRET = resolveSessionSecret();
 const TOKEN_TTL_MS = 8 * 60 * 60 * 1000;
 
 const SCHOOL_NAME = 'MAS Uswatun Hasanah';
@@ -113,6 +130,11 @@ function constantTimeCompareString(a: string, b: string): boolean {
 interface TokenPayload {
   sub: string;
   role: AuthUser['role'];
+  name?: string;
+  email?: string;
+  nisOrNip?: string;
+  className?: string;
+  isDemo?: boolean;
   exp: number;
 }
 
@@ -120,6 +142,11 @@ function signToken(user: AuthUser): string {
   const payload: TokenPayload = {
     sub: user.id,
     role: user.role,
+    name: user.name,
+    email: user.email,
+    nisOrNip: user.nisOrNip,
+    className: user.className,
+    isDemo: user.isDemo,
     exp: Date.now() + TOKEN_TTL_MS,
   };
   const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
@@ -730,40 +757,7 @@ app.use((_req, res, next) => {
   next();
 });
 
-const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
 const wsClients = new Set<WebSocket>();
-
-wss.on('connection', (ws) => {
-  wsClients.add(ws);
-  ws.send(
-    JSON.stringify({
-      type: 'notifications:init',
-      notifications: notifications.slice(0, 30),
-    })
-  );
-  ws.send(
-    JSON.stringify({
-      type: 'appearance:updated',
-      appearance: siteAppearance,
-    })
-  );
-
-  ws.on('message', (raw) => {
-    try {
-      const msg = JSON.parse(raw.toString()) as { type?: string };
-      if (msg.type === 'ping') {
-        ws.send(JSON.stringify({ type: 'pong', timestamp: new Date().toISOString() }));
-      }
-    } catch {
-      // Ignore malformed client frames
-    }
-  });
-
-  ws.on('close', () => {
-    wsClients.delete(ws);
-  });
-});
 
 function broadcastAll(payloadObj: unknown) {
   const payload = JSON.stringify(payloadObj);
@@ -808,12 +802,20 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
     return;
   }
   const user = users.get(payload.sub);
-  if (!user) {
-    res.status(401).json({ error: 'Akun pengguna tidak ditemukan.' });
-    return;
+  if (user) {
+    const { passwordHash: _ignored, ...safeUser } = user;
+    req.authUser = safeUser;
+  } else {
+    req.authUser = {
+      id: payload.sub,
+      name: payload.name || 'Pengguna Madrasah',
+      email: payload.email || 'user@masuswatunhasanah.sch.id',
+      role: payload.role,
+      nisOrNip: payload.nisOrNip || '-',
+      className: payload.className,
+      isDemo: payload.isDemo,
+    };
   }
-  const { passwordHash: _ignored, ...safeUser } = user;
-  req.authUser = safeUser;
   next();
 }
 
@@ -2047,6 +2049,40 @@ app.post('/api/notifications/announce', requireAuth, requireRole(['teacher', 'ad
 
 // --- Vite Dev Middleware / Production Static Serving ---
 async function startServer() {
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ server, path: '/ws' });
+
+  wss.on('connection', (ws) => {
+    wsClients.add(ws);
+    ws.send(
+      JSON.stringify({
+        type: 'notifications:init',
+        notifications: notifications.slice(0, 30),
+      })
+    );
+    ws.send(
+      JSON.stringify({
+        type: 'appearance:updated',
+        appearance: siteAppearance,
+      })
+    );
+
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString()) as { type?: string };
+        if (msg.type === 'ping') {
+          ws.send(JSON.stringify({ type: 'pong', timestamp: new Date().toISOString() }));
+        }
+      } catch {
+        // Ignore malformed client frames
+      }
+    });
+
+    ws.on('close', () => {
+      wsClients.delete(ws);
+    });
+  });
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -2071,7 +2107,12 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+if (!IS_VERCEL) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}
+
+export { app };
+export default app;
