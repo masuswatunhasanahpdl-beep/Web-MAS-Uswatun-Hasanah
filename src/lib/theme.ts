@@ -122,6 +122,8 @@ export const DEFAULT_APPEARANCE: SiteAppearanceSettings = {
     ppdb: { visible: true, label: 'PPDB' },
     berita: { visible: true, label: 'Berita' },
     testimoni: { visible: true, label: 'Testimoni' },
+    ekstrakurikuler: { visible: true, label: 'Ekstrakurikuler' },
+    monitoring: { visible: true, label: 'Monitoring Siswa' },
     presensi: { visible: true, label: 'Presensi Digital' },
     nilai: { visible: true, label: 'Manajemen Nilai' },
     perpustakaan: { visible: true, label: 'Perpustakaan' },

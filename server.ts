@@ -7,21 +7,32 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import type {
+  ActivityScheduleItem,
   AssessmentDetail,
   AssessmentQuestion,
   AssessmentSubmissionResult,
   AssessmentSummary,
   AttendanceRecord,
   AuthUser,
+  BkDiagnosticQuestion,
+  BkDiagnosticSubmission,
+  BkMenteeRecord,
+  BkPersonalityQuestion,
+  BkPersonalitySubmission,
   CounselingRequest,
+  ExtracurricularItem,
   GradeRecord,
   LibraryBook,
   LibraryLoan,
+  MonitoringStudentSummary,
   NewsItem,
+  PersonalityDimension,
   PpdbApplicant,
   ProfilePageSettings,
   RealtimeNotification,
   SiteAppearanceSettings,
+  StudentDirectoryRecord,
+  TeacherDirectoryRecord,
   TestimonialItem,
 } from './src/types/school.ts';
 import { DEFAULT_APPEARANCE as BASE_DEFAULT_APPEARANCE } from './src/lib/theme.ts';
@@ -264,6 +275,8 @@ function cloneAppearance(src: SiteAppearanceSettings): SiteAppearanceSettings {
       ppdb: { ...src.menus.ppdb },
       berita: { ...src.menus.berita },
       testimoni: { ...src.menus.testimoni },
+      ekstrakurikuler: { ...src.menus.ekstrakurikuler },
+      monitoring: { ...src.menus.monitoring },
       presensi: { ...src.menus.presensi },
       nilai: { ...src.menus.nilai },
       perpustakaan: { ...src.menus.perpustakaan },
@@ -276,12 +289,26 @@ function cloneAppearance(src: SiteAppearanceSettings): SiteAppearanceSettings {
 
 let siteAppearance: SiteAppearanceSettings = cloneAppearance(DEFAULT_APPEARANCE);
 
-// In-memory store for Admin-uploaded images (strictly raster png/jpeg/webp/gif)
+// In-memory store for uploaded images (strictly raster png/jpeg/webp/gif)
 const uploadedMedia = new Map<string, { mimeType: string; buffer: Buffer }>();
+
+function storeBase64Image(dataUrl: string, maxBytes = 3.5 * 1024 * 1024): string | null {
+  const match = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(
+    dataUrl.trim()
+  );
+  if (!match) return null;
+  const mimeType = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+  const buffer = Buffer.from(match[2], 'base64');
+  if (buffer.length === 0 || buffer.length > maxBytes) return null;
+  const id = `img-${crypto.randomUUID().slice(0, 12)}`;
+  uploadedMedia.set(id, { mimeType, buffer });
+  return `/api/media/${id}`;
+}
 
 // --- Server-Authoritative State Store ---
 interface StoredUser extends AuthUser {
   passwordHash?: string;
+  isBkCounselor?: boolean;
 }
 
 const users = new Map<string, StoredUser>();
@@ -296,10 +323,363 @@ const demoStudent: StoredUser = {
   role: 'student',
   nisOrNip: '20261001',
   className: 'XI IPA 1',
+  dateOfBirth: '2009-05-14',
+  photoUrl: '/src/assets/images/avatar_principal_portrait_1796032732611.jpg',
   isDemo: true,
 };
 users.set(demoStudent.id, demoStudent);
 emailIndex.set(demoStudent.email, demoStudent.id);
+
+// Seeded sample students & teachers (all manageable via Admin CRUD)
+const seededStudents: Array<Omit<StoredUser, 'role' | 'passwordHash'> & { initialPass?: string }> = [
+  {
+    id: 'stu-20261002',
+    name: 'Ahmad Fauzan Hakim',
+    email: 'ahmad.fauzan@siswa.masuswatunhasanah.sch.id',
+    nisOrNip: '20261002',
+    className: 'XI IPA 1',
+    dateOfBirth: '2009-08-21',
+    photoUrl: '/src/assets/images/news_robotics_lab_1796032732235.jpg',
+  },
+  {
+    id: 'stu-20261003',
+    name: 'Siti Zahra Khairunnisa',
+    email: 'siti.zahra@siswa.masuswatunhasanah.sch.id',
+    nisOrNip: '20261003',
+    className: 'XI IPA 1',
+    dateOfBirth: '2009-02-11',
+    photoUrl: '/src/assets/images/news_school_library_1796032731939.jpg',
+  },
+  {
+    id: 'stu-20261004',
+    name: 'Muhammad Rizky Al-Ghifari',
+    email: 'rizky.ghifari@siswa.masuswatunhasanah.sch.id',
+    nisOrNip: '20261004',
+    className: 'X MIPA 1',
+    dateOfBirth: '2010-03-19',
+    photoUrl: '/src/assets/images/book_stem_atlas_1796032730729.jpg',
+  },
+  {
+    id: 'stu-20261005',
+    name: 'Aulia Rahmawati',
+    email: 'aulia.rahma@siswa.masuswatunhasanah.sch.id',
+    nisOrNip: '20261005',
+    className: 'XI IPS 1',
+    dateOfBirth: '2009-11-04',
+    photoUrl: '/src/assets/images/avatar_principal_portrait_1796032732611.jpg',
+  },
+  {
+    id: 'stu-20261006',
+    name: 'Dimas Pratama Putra',
+    email: 'dimas.pratama@siswa.masuswatunhasanah.sch.id',
+    nisOrNip: '20261006',
+    className: 'XII IPA 1',
+    dateOfBirth: '2008-07-28',
+    photoUrl: '/src/assets/images/news_robotics_lab_1796032732235.jpg',
+  },
+];
+
+for (const st of seededStudents) {
+  const rec: StoredUser = {
+    ...st,
+    role: 'student',
+  };
+  users.set(rec.id, rec);
+  emailIndex.set(rec.email, rec.id);
+}
+
+const seededTeachers: Array<Omit<StoredUser, 'role' | 'passwordHash'>> = [
+  {
+    id: 'tch-198801',
+    name: 'Ayu Lestari, M.Pd.',
+    email: 'ayu.lestari@masuswatunhasanah.sch.id',
+    nisOrNip: '198804122014022001',
+    className: 'Bimbingan Konseling',
+    subject: 'Bimbingan Konseling & Karir',
+    isBkCounselor: true,
+    photoUrl: '/src/assets/images/avatar_principal_portrait_1796032732611.jpg',
+  },
+  {
+    id: 'tch-198502',
+    name: 'Dra. Ratna Sari Dewi, M.Pd.',
+    email: 'ratna.dewi@masuswatunhasanah.sch.id',
+    nisOrNip: '198509182010012004',
+    className: 'Matematika Tingkat Lanjut',
+    subject: 'Matematika Tingkat Lanjut',
+    isBkCounselor: false,
+    photoUrl: '/src/assets/images/news_school_library_1796032731939.jpg',
+  },
+  {
+    id: 'tch-199103',
+    name: 'Fajar Nugroho, S.Kom.',
+    email: 'fajar.nugroho@masuswatunhasanah.sch.id',
+    nisOrNip: '199103052019031002',
+    className: 'Informatika & Robotika',
+    subject: 'Informatika & Pemrograman',
+    isBkCounselor: false,
+    photoUrl: '/src/assets/images/news_robotics_lab_1796032732235.jpg',
+  },
+];
+
+for (const tc of seededTeachers) {
+  const rec: StoredUser = {
+    ...tc,
+    role: 'teacher',
+  };
+  users.set(rec.id, rec);
+  emailIndex.set(rec.email, rec.id);
+}
+
+const extracurriculars: ExtracurricularItem[] = [
+  {
+    id: 'ekskul-1',
+    name: 'Tahfidz & Tilawah Al-Quran',
+    category: 'Keagamaan',
+    coach: 'Ust. H. Ahmad Munawar, M.Ag.',
+    schedule: 'Selasa & Kamis · 15:30 – 17:00 WIB',
+    location: 'Masjid Utama MAS Uswatun Hasanah',
+    description:
+      'Pembinaan hafalan Al-Quran bersanad, tajwid, dan seni tilawah untuk mencetak kader qori dan hafizh berprestasi di tingkat kabupaten hingga nasional.',
+    imageUrl: '/src/assets/images/news_school_library_1796032731939.jpg',
+  },
+  {
+    id: 'ekskul-2',
+    name: 'KIR & Robotika Madrasah',
+    category: 'Sains & Teknologi',
+    coach: 'Fajar Nugroho, S.Kom.',
+    schedule: 'Rabu & Sabtu · 14:30 – 16:30 WIB',
+    location: 'Lab Komputer & Sains Terpadu',
+    description:
+      'Klub riset ilmiah remaja, pemrograman mikrokontroler, IoT, dan persiapan Kompetisi Sains Madrasah (KSM) serta MYRES.',
+    imageUrl: '/src/assets/images/news_robotics_lab_1796032732235.jpg',
+  },
+  {
+    id: 'ekskul-3',
+    name: 'Pramuka Penegak Ambalan Uswatun Hasanah',
+    category: 'Kepemimpinan',
+    coach: 'Drs. Hendra Wijaya',
+    schedule: 'Sabtu · 08:00 – 11:30 WIB',
+    location: 'Lapangan Utama Madrasah',
+    description:
+      'Membentuk kemandirian, disiplin, keterampilan baris-berbaris, pertolongan pertama, serta jiwa kepemimpinan islami.',
+    imageUrl: '/src/assets/images/book_stem_atlas_1796032730729.jpg',
+  },
+  {
+    id: 'ekskul-4',
+    name: 'Pencak Silat & Futsal Madrasah',
+    category: 'Olahraga & Bela Diri',
+    coach: 'Rizal Ramdani, S.Pd.',
+    schedule: 'Jumat · 15:00 – 17:00 WIB',
+    location: 'GOR & Lapangan Olahraga Jayamekar',
+    description:
+      'Wadah pengembangan kebugaran fisik, sportivitas tim, dan prestasi kejuaraan olahraga pelajar Bandung Barat.',
+    imageUrl: '/src/assets/images/avatar_principal_portrait_1796032732611.jpg',
+  },
+];
+
+const activitySchedules: ActivityScheduleItem[] = [
+  {
+    id: 'sch-1',
+    title: 'Matematika Tingkat Lanjut',
+    category: 'Pembelajaran',
+    dayOrDate: 'Senin',
+    timeRange: '07:00 – 08:30 WIB',
+    room: 'R. XI-IPA-1',
+    picName: 'Dra. Ratna Sari Dewi, M.Pd.',
+    targetClass: 'XI IPA 1',
+  },
+  {
+    id: 'sch-2',
+    title: 'Al-Quran Hadis & Akhlak',
+    category: 'Pembelajaran',
+    dayOrDate: 'Senin',
+    timeRange: '08:45 – 10:15 WIB',
+    room: 'R. XI-IPA-1',
+    picName: 'Ust. H. Ahmad Munawar, M.Ag.',
+    targetClass: 'XI IPA 1',
+  },
+  {
+    id: 'sch-3',
+    title: 'Informatika & Keamanan Web',
+    category: 'Pembelajaran',
+    dayOrDate: 'Senin',
+    timeRange: '10:30 – 12:00 WIB',
+    room: 'Lab Komputer',
+    picName: 'Fajar Nugroho, S.Kom.',
+    targetClass: 'XI IPA 1',
+  },
+  {
+    id: 'sch-4',
+    title: 'Layanan Bimbingan Konseling & Pemetaan Karir',
+    category: 'Kegiatan Madrasah',
+    dayOrDate: 'Rabu',
+    timeRange: '13:00 – 14:30 WIB',
+    room: 'Ruang BK Madrasah',
+    picName: 'Ayu Lestari, M.Pd.',
+    targetClass: 'Kelas XI & XII',
+  },
+  {
+    id: 'sch-5',
+    title: 'Latihan Gabungan KIR & Robotika',
+    category: 'Ekstrakurikuler',
+    dayOrDate: 'Sabtu',
+    timeRange: '14:30 – 16:30 WIB',
+    room: 'Lab Sains & Komputer',
+    picName: 'Fajar Nugroho, S.Kom.',
+    targetClass: 'Semua Kelas',
+  },
+];
+
+const bkDiagnosticQuestions: BkDiagnosticQuestion[] = [
+  {
+    id: 'diag-1',
+    category: 'Kesiapan Belajar',
+    prompt: 'Seberapa teratur Anda menyusun jadwal belajar mandiri di rumah setiap minggu?',
+    options: [
+      { label: 'Selalu memiliki jadwal tertulis dan konsisten dijalankan', score: 4 },
+      { label: 'Cukup teratur, terutama menjelang ulangan atau tugas', score: 3 },
+      { label: 'Kadang belajar jika ada tugas mendesak saja', score: 2 },
+      { label: 'Belum memiliki jadwal belajar teratur sama sekali', score: 1 },
+    ],
+  },
+  {
+    id: 'diag-2',
+    category: 'Kesehatan Mental',
+    prompt: 'Bagaimana kondisi fokus dan pengelolaan stres Anda saat menghadapi banyak tugas madrasah?',
+    options: [
+      { label: 'Tetap tenang, mampu memprioritaskan tugas satu per satu', score: 4 },
+      { label: 'Sesekali cemas, namun cepat pulih dan selesai tepat waktu', score: 3 },
+      { label: 'Sering merasa tertekan dan menunda pekerjaan', score: 2 },
+      { label: 'Merasa kewalahan dan membutuhkan pendampingan intensif', score: 1 },
+    ],
+  },
+  {
+    id: 'diag-3',
+    category: 'Karir & Masa Depan',
+    prompt: 'Sejauh mana Anda sudah mengenali minat jurusan kuliah atau karir setelah lulus MA?',
+    options: [
+      { label: 'Sangat jelas, sudah memetakan target PTN/PTKIN dan syarat nilainya', score: 4 },
+      { label: 'Punya 2–3 pilihan jurusan dan sedang menggali informasi', score: 3 },
+      { label: 'Masih ragu menentukan antara sains, sosial, atau vokasi', score: 2 },
+      { label: 'Belum mengetahui minat dan rencana setelah lulus', score: 1 },
+    ],
+  },
+  {
+    id: 'diag-4',
+    category: 'Kedisiplinan',
+    prompt: 'Bagaimana ketepatan waktu kehadiran dan kepatuhan Anda terhadap tata tertib madrasah?',
+    options: [
+      { label: 'Selalu hadir tepat waktu sebelum bel masuk dan menjaga adab', score: 4 },
+      { label: 'Hampir selalu tepat waktu, sesekali terkendala perjalanan', score: 3 },
+      { label: 'Beberapa kali terlambat atau lupa mengerjakan tugas tepat waktu', score: 2 },
+      { label: 'Sering terlambat dan kesulitan mengatur waktu pagi', score: 1 },
+    ],
+  },
+  {
+    id: 'diag-5',
+    category: 'Kesiapan Belajar',
+    prompt: 'Saat mengalami kesulitan memahami pelajaran tertentu, langkah apa yang biasanya Anda ambil?',
+    options: [
+      { label: 'Langsung bertanya kepada guru, teman sebaya, atau mencari referensi', score: 4 },
+      { label: 'Mencari video atau catatan tambahan secara mandiri', score: 3 },
+      { label: 'Menunggu hingga mendekati ujian baru mempelajarinya', score: 2 },
+      { label: 'Membiarkannya saja tanpa tindak lanjut', score: 1 },
+    ],
+  },
+];
+
+const bkDiagnosticSubmissions: BkDiagnosticSubmission[] = [];
+
+const bkPersonalityQuestions: BkPersonalityQuestion[] = [
+  {
+    id: 'pers-1',
+    prompt: 'Ketika mendapat proyek kelompok di kelas, peran apa yang paling Anda nikmati?',
+    options: [
+      { label: 'Menganalisis data, menyusun logika, dan memastikan fakta akurat', dimension: 'Analitis', weight: 3 },
+      { label: 'Merancang tampilan visual, konsep unik, atau ide presentasi baru', dimension: 'Kreatif', weight: 3 },
+      { label: 'Mengkoordinasikan teman, mempresentasikan, dan menjaga kekompakan', dimension: 'Sosial', weight: 3 },
+      { label: 'Membuat prototipe fisik, alat, atau langsung mengeksekusi teknis', dimension: 'Praktis', weight: 3 },
+    ],
+  },
+  {
+    id: 'pers-2',
+    prompt: 'Aktivitas waktu luang mana yang paling membuat Anda bersemangat?',
+    options: [
+      { label: 'Memecahkan teka-teki logika, riset sains, atau coding', dimension: 'Analitis', weight: 3 },
+      { label: 'Menggambar, menulis cerita, fotografi, atau desain digital', dimension: 'Kreatif', weight: 3 },
+      { label: 'Berdiskusi, berorganisasi di OSIS/Rohis, atau membantu teman', dimension: 'Sosial', weight: 3 },
+      { label: 'Merakit perangkat elektronik, olahraga, atau kegiatan lapangan', dimension: 'Praktis', weight: 3 },
+    ],
+  },
+  {
+    id: 'pers-3',
+    prompt: 'Gaya belajar mana yang membuat Anda paling cepat memahami materi?',
+    options: [
+      { label: 'Memahami pola, rumus, dan hubungan sebab-akibat secara terstruktur', dimension: 'Analitis', weight: 3 },
+      { label: 'Menggunakan mind-map berwarna, ilustrasi, atau analogi imajinatif', dimension: 'Kreatif', weight: 3 },
+      { label: 'Belajar kelompok, tanya-jawab lisan, dan menjelaskan ulang ke teman', dimension: 'Sosial', weight: 3 },
+      { label: 'Praktik langsung di laboratorium atau simulasi kasus nyata', dimension: 'Praktis', weight: 3 },
+    ],
+  },
+  {
+    id: 'pers-4',
+    prompt: 'Jika memilih program unggulan setelah lulus MA, bidang mana yang paling menarik?',
+    options: [
+      { label: 'Ilmu Komputer, Matematika, Farmasi, atau Analisis Data', dimension: 'Analitis', weight: 3 },
+      { label: 'Arsitektur, Desain Komunikasi Visual, Sastra, atau Media Kreatif', dimension: 'Kreatif', weight: 3 },
+      { label: 'Psikologi, Pendidikan, Hukum, Komunikasi, atau Ilmu Agama/Dakwah', dimension: 'Sosial', weight: 3 },
+      { label: 'Teknik Sipil/Mesin, Agroteknologi, Manajemen Lapangan, atau Kedokteran Klinis', dimension: 'Praktis', weight: 3 },
+    ],
+  },
+  {
+    id: 'pers-5',
+    prompt: 'Saat menghadapi masalah mendadak dalam kegiatan OSIS atau kelas, reaksi pertama Anda adalah...',
+    options: [
+      { label: 'Mencari akar masalah dan membandingkan opsi solusi paling efisien', dimension: 'Analitis', weight: 3 },
+      { label: 'Memikirkan alternatif di luar kebiasaan agar acara tetap menarik', dimension: 'Kreatif', weight: 3 },
+      { label: 'Mengajak rekan bermusyawarah dan menenangkan suasana tim', dimension: 'Sosial', weight: 3 },
+      { label: 'Segera turun tangan memperbaiki perlengkapan atau teknis di lokasi', dimension: 'Praktis', weight: 3 },
+    ],
+  },
+];
+
+const bkPersonalitySubmissions: BkPersonalitySubmission[] = [];
+
+const bkMentees: BkMenteeRecord[] = [
+  {
+    id: 'mentee-1',
+    studentName: 'Nadia Putri Pratama',
+    nis: '20261001',
+    className: 'XI IPA 1',
+    homeroomTeacher: 'Dra. Ratna Sari Dewi, M.Pd.',
+    focusArea: 'Pemetaan SNBP & SPAN-PTKIN Informatika',
+    counselorNote: 'Konsisten di peringkat 3 besar kelas, diarahkan ikut KSM Informatika.',
+    status: 'Pemantauan Rutin',
+    updatedAt: '2026-11-28',
+  },
+  {
+    id: 'mentee-2',
+    studentName: 'Ahmad Fauzan Hakim',
+    nis: '20261002',
+    className: 'XI IPA 1',
+    homeroomTeacher: 'Dra. Ratna Sari Dewi, M.Pd.',
+    focusArea: 'Penguatan Manajemen Waktu Belajar & Ekstrakurikuler',
+    counselorNote: 'Aktif di KIR & Robotika, disarankan menjaga jadwal istirahat menjelang PAS.',
+    status: 'Konseling Aktif',
+    updatedAt: '2026-11-27',
+  },
+  {
+    id: 'mentee-3',
+    studentName: 'Aulia Rahmawati',
+    nis: '20261005',
+    className: 'XI IPS 1',
+    homeroomTeacher: 'Ayu Lestari, M.Pd.',
+    focusArea: 'Eksplorasi Minat Jurusan Psikologi & Komunikasi',
+    counselorNote: 'Memiliki skor tinggi di dimensi Sosial & Kreatif pada asesmen minat.',
+    status: 'Pemantauan Rutin',
+    updatedAt: '2026-11-25',
+  },
+];
 
 const newsList: NewsItem[] = [
   {
@@ -398,16 +778,19 @@ const ppdbApplicants: PpdbApplicant[] = [
   },
 ];
 
+const todayStr = new Date().toISOString().slice(0, 10);
+
 const attendanceRecords: AttendanceRecord[] = [
   {
     id: 'att-1',
     userId: demoStudent.id,
     studentName: demoStudent.name,
     className: 'XI IPA 1',
-    date: '2026-11-28',
+    date: todayStr,
     time: '06:51',
     status: 'Hadir',
-    method: 'Kode Kelas',
+    method: 'GPS Kampus',
+    distanceMeters: 18,
     note: 'Tepat waktu · Apel pagi madrasah',
   },
   {
@@ -415,22 +798,72 @@ const attendanceRecords: AttendanceRecord[] = [
     userId: demoStudent.id,
     studentName: demoStudent.name,
     className: 'XI IPA 1',
-    date: '2026-11-27',
+    date: '2026-11-28',
     time: '06:55',
     status: 'Hadir',
-    method: 'Kode Kelas',
+    method: 'GPS Kampus',
+    distanceMeters: 24,
     note: 'Tepat waktu',
   },
   {
     id: 'att-3',
-    userId: demoStudent.id,
-    studentName: demoStudent.name,
+    userId: 'stu-20261002',
+    studentName: 'Ahmad Fauzan Hakim',
     className: 'XI IPA 1',
-    date: '2026-11-26',
-    time: '07:02',
+    date: todayStr,
+    time: '06:54',
     status: 'Hadir',
-    method: 'Kode Kelas',
-    note: 'Verifikasi wali kelas',
+    method: 'GPS Kampus',
+    distanceMeters: 14,
+    note: 'Selfie terverifikasi di area kampus',
+  },
+  {
+    id: 'att-4',
+    userId: 'stu-20261003',
+    studentName: 'Siti Zahra Khairunnisa',
+    className: 'XI IPA 1',
+    date: todayStr,
+    time: '06:58',
+    status: 'Izin',
+    method: 'GPS Kampus',
+    distanceMeters: 31,
+    note: 'Izin mengikuti lomba MTQ tingkat kabupaten',
+  },
+  {
+    id: 'att-5',
+    userId: 'stu-20261004',
+    studentName: 'Muhammad Rizky Al-Ghifari',
+    className: 'X MIPA 1',
+    date: todayStr,
+    time: '06:49',
+    status: 'Hadir',
+    method: 'GPS Kampus',
+    distanceMeters: 12,
+    note: 'Hadir pagi',
+  },
+  {
+    id: 'att-6',
+    userId: 'stu-20261005',
+    studentName: 'Aulia Rahmawati',
+    className: 'XI IPS 1',
+    date: '2026-11-28',
+    time: '07:03',
+    status: 'Sakit',
+    method: 'GPS Kampus',
+    distanceMeters: 22,
+    note: 'Surat keterangan istirahat dari orang tua',
+  },
+  {
+    id: 'att-7',
+    userId: 'stu-20261006',
+    studentName: 'Dimas Pratama Putra',
+    className: 'XII IPA 1',
+    date: todayStr,
+    time: '06:50',
+    status: 'Hadir',
+    method: 'GPS Kampus',
+    distanceMeters: 9,
+    note: 'Hadir tepat waktu',
   },
 ];
 
@@ -753,7 +1186,7 @@ app.use(express.json({ limit: '5mb' }));
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'geolocation=(self)');
+  res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self)');
   next();
 });
 
@@ -834,9 +1267,26 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, timestamp: new Date().toISOString() });
 });
 
+async function getActiveCampusCoords(): Promise<{ lat: number; lng: number; formattedAddress?: string } | null> {
+  if (
+    typeof siteAppearance.campusLat === 'number' &&
+    Number.isFinite(siteAppearance.campusLat) &&
+    typeof siteAppearance.campusLng === 'number' &&
+    Number.isFinite(siteAppearance.campusLng)
+  ) {
+    return {
+      lat: siteAppearance.campusLat,
+      lng: siteAppearance.campusLng,
+      formattedAddress: SCHOOL_ADDRESS,
+    };
+  }
+  const mapsApiKey = process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '';
+  return resolveSchoolCoordinates(mapsApiKey);
+}
+
 app.get('/api/public-config', async (_req, res) => {
   const mapsApiKey = process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '';
-  const schoolCoords = await resolveSchoolCoordinates(mapsApiKey);
+  const schoolCoords = await getActiveCampusCoords();
   res.json({
     mapsApiKey,
     schoolCoords,
@@ -847,25 +1297,16 @@ app.get('/api/public-config', async (_req, res) => {
   });
 });
 
-app.post('/api/media', requireAuth, requireRole(['admin']), (req: AuthedRequest, res) => {
+app.post('/api/media', requireAuth, requireRole(['admin', 'teacher']), (req: AuthedRequest, res) => {
   const dataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl.trim() : '';
-  const match = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
-  if (!match) {
+  const url = storeBase64Image(dataUrl, 3.5 * 1024 * 1024);
+  if (!url) {
     res.status(400).json({
-      error: 'Format gambar tidak didukung. Gunakan file PNG, JPG/JPEG, WEBP, atau GIF.',
+      error: 'Format atau ukuran gambar tidak valid. Gunakan file PNG, JPG/JPEG, WEBP, atau GIF maksimal 3,5 MB.',
     });
     return;
   }
-  const mimeType = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
-  const buffer = Buffer.from(match[2], 'base64');
-  if (buffer.length === 0 || buffer.length > 3.5 * 1024 * 1024) {
-    res.status(400).json({ error: 'Ukuran file foto maksimal 3,5 MB.' });
-    return;
-  }
-
-  const id = `img-${crypto.randomUUID().slice(0, 12)}`;
-  uploadedMedia.set(id, { mimeType, buffer });
-  res.status(201).json({ url: `/api/media/${id}` });
+  res.status(201).json({ url });
 });
 
 app.get('/api/media/:id', (req, res) => {
@@ -1539,12 +1980,12 @@ app.get('/api/dashboard', requireAuth, (req: AuthedRequest, res) => {
       pendingCounseling: counselingRequests.filter((c) => c.status !== 'Selesai').length,
       ppdbTotalCount: ppdbApplicants.length,
     },
-    todaySchedule: [
-      { time: '07:00 – 08:30', subject: 'Matematika Tingkat Lanjut', room: 'R. XI-IPA-1', teacher: 'Dra. Ratna Sari Dewi' },
-      { time: '08:45 – 10:15', subject: 'Al-Quran Hadis & Akhlak', room: 'R. XI-IPA-1', teacher: 'Ust. H. Ahmad Munawar' },
-      { time: '10:30 – 12:00', subject: 'Informatika & Keamanan Web', room: 'Lab Komputer', teacher: 'Fajar Nugroho, S.Kom.' },
-      { time: '13:00 – 14:30', subject: 'Fisika Eksperimental', room: 'Lab Sains', teacher: 'Dr. Bagus Prasetyo' },
-    ],
+    todaySchedule: activitySchedules.slice(0, 6).map((s) => ({
+      time: s.timeRange,
+      subject: `${s.title} (${s.dayOrDate})`,
+      room: s.room,
+      teacher: s.picName,
+    })),
     gradeTrend: [
       { label: 'Jul', value: 84.2 },
       { label: 'Agu', value: 86.0 },
@@ -1555,7 +1996,78 @@ app.get('/api/dashboard', requireAuth, (req: AuthedRequest, res) => {
   });
 });
 
-// Attendance
+// Helper to compute Monitoring Siswa summaries
+function buildMonitoringSummaries(includeSelfieUrl: boolean): MonitoringStudentSummary[] {
+  const students = Array.from(users.values()).filter((u) => u.role === 'student');
+  const uniqueDates = new Set<string>(attendanceRecords.map((a) => a.date));
+  const baselineDays = Math.max(1, uniqueDates.size);
+
+  return students.map((st) => {
+    const records = attendanceRecords.filter(
+      (a) => a.userId === st.id || a.studentName.toLowerCase() === st.name.toLowerCase()
+    );
+    const latest = records[0];
+    const presentCount = records.filter((r) => r.status === 'Hadir').length;
+    const excusedCount = records.filter((r) => r.status === 'Izin' || r.status === 'Sakit').length;
+    const denominator = Math.max(baselineDays, records.length);
+    const absentCount = Math.max(0, denominator - presentCount - excusedCount);
+    const attendancePercentage =
+      denominator > 0 ? Math.min(100, Math.round((presentCount / denominator) * 100)) : 0;
+
+    return {
+      studentId: st.id,
+      name: st.name,
+      nis: st.nisOrNip,
+      className: st.className || 'XI IPA 1',
+      photoUrl: st.photoUrl || '/src/assets/images/avatar_principal_portrait_1796032732611.jpg',
+      latestStatus: latest ? latest.status : 'Belum Presensi',
+      latestDate: latest?.date || '',
+      latestTime: latest?.time || '',
+      distanceMeters: latest?.distanceMeters,
+      selfieUrl: includeSelfieUrl ? latest?.selfieUrl : undefined,
+      driveWebViewLink: latest?.driveWebViewLink,
+      presentCount,
+      excusedCount,
+      absentCount,
+      totalDays: denominator,
+      attendancePercentage,
+    };
+  });
+}
+
+// Public Parent-Accessible Monitoring Siswa Endpoint
+app.get('/api/monitoring', (req, res) => {
+  const authHeader = req.headers.authorization;
+  let isStaff = false;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const payload = verifyToken(authHeader.slice(7).trim());
+    if (payload && (payload.role === 'admin' || payload.role === 'teacher')) {
+      isStaff = true;
+    }
+  }
+  const items = buildMonitoringSummaries(isStaff);
+  const classList = Array.from(new Set(items.map((i) => i.className))).sort();
+  const avgPercentage =
+    items.length > 0
+      ? Math.round(items.reduce((sum, i) => sum + i.attendancePercentage, 0) / items.length)
+      : 0;
+
+  res.json({
+    items,
+    classes: classList,
+    summary: {
+      totalStudents: items.length,
+      hadirCount: items.filter((i) => i.latestStatus === 'Hadir').length,
+      izinSakitCount: items.filter(
+        (i) => i.latestStatus === 'Izin' || i.latestStatus === 'Sakit'
+      ).length,
+      belumCount: items.filter((i) => i.latestStatus === 'Belum Presensi').length,
+      averagePercentage: avgPercentage,
+    },
+  });
+});
+
+// Attendance (GPS <= 50m + Mandatory Selfie + Presence Choice)
 app.get('/api/attendance', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
   const items =
@@ -1570,29 +2082,43 @@ app.post('/api/attendance/checkin', requireAuth, async (req: AuthedRequest, res)
   const status = ['Hadir', 'Izin', 'Sakit'].includes(req.body?.status)
     ? (req.body.status as AttendanceRecord['status'])
     : 'Hadir';
-  const method = req.body?.method === 'Kode Kelas' ? 'Kode Kelas' : 'GPS Kampus';
-  const classCode = sanitizeText(req.body?.classCode, 20).toUpperCase();
   const note = sanitizeText(req.body?.note, 160);
+  const lat = Number(req.body?.lat);
+  const lng = Number(req.body?.lng);
+  const selfieDataUrl =
+    typeof req.body?.selfieDataUrl === 'string' ? req.body.selfieDataUrl.trim() : '';
 
-  let distanceMeters: number | undefined;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    res.status(400).json({
+      error: 'Koordinat lokasi GPS wajib diaktifkan untuk memverifikasi jarak maksimal 50 meter dari kampus.',
+    });
+    return;
+  }
 
-  if (method === 'GPS Kampus') {
-    const lat = Number(req.body?.lat);
-    const lng = Number(req.body?.lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-      res.status(400).json({ error: 'Koordinat lokasi GPS diperlukan untuk presensi berbasis lokasi.' });
-      return;
-    }
-    const mapsApiKey = process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '';
-    const coords = await resolveSchoolCoordinates(mapsApiKey);
-    if (coords) {
-      distanceMeters = haversineDistanceMeters(lat, lng, coords.lat, coords.lng);
-    }
-  } else {
-    if (!VALID_CLASS_CODES.has(classCode)) {
-      res.status(400).json({ error: 'Kode sesi kelas tidak valid. Gunakan kode dari wali kelas (contoh: USWAH-2026).' });
-      return;
-    }
+  const campusCoords = await getActiveCampusCoords();
+  if (!campusCoords) {
+    res.status(400).json({
+      error:
+        'Titik koordinat kampus belum terkalibrasi. Admin dapat mengaktifkan lokasi kampus pada menu Kontrol Admin.',
+    });
+    return;
+  }
+
+  const distanceMeters = haversineDistanceMeters(lat, lng, campusCoords.lat, campusCoords.lng);
+  if (distanceMeters > 50) {
+    res.status(400).json({
+      error: `Jarak Anda ${distanceMeters} meter dari area MAS Uswatun Hasanah. Presensi hanya diizinkan dalam radius maksimal 50 meter.`,
+      distanceMeters,
+    });
+    return;
+  }
+
+  const selfieUrl = storeBase64Image(selfieDataUrl, 2.5 * 1024 * 1024);
+  if (!selfieUrl) {
+    res.status(400).json({
+      error: 'Foto selfie wajib diambil sebelum mengirim presensi (format JPG/PNG/WEBP, maks 2,5 MB).',
+    });
+    return;
   }
 
   const now = new Date();
@@ -1607,27 +2133,875 @@ app.post('/api/attendance/checkin', requireAuth, async (req: AuthedRequest, res)
     date: dateStr,
     time: timeStr,
     status,
-    method,
+    method: 'GPS Kampus',
     distanceMeters,
-    note:
-      note ||
-      (method === 'GPS Kampus'
-        ? distanceMeters !== undefined
-          ? `Radius ${distanceMeters} m dari madrasah`
-          : 'Koordinat GPS perangkat tercatat'
-        : `Kode ${classCode}`),
+    lat: Number(lat.toFixed(6)),
+    lng: Number(lng.toFixed(6)),
+    selfieUrl,
+    note: note || `Radius ${distanceMeters} m dari kampus · Selfie terverifikasi`,
   };
 
   attendanceRecords.unshift(record);
 
   broadcastNotification({
-    title: `Presensi ${status} Tercatat`,
-    message: `${user.name} (${record.className}) melakukan presensi via ${method} pukul ${timeStr} WIB.`,
+    title: `Presensi ${status} (${distanceMeters}m)`,
+    message: `${user.name} (${record.className}) presensi dengan selfie pada radius ${distanceMeters} meter pukul ${timeStr} WIB.`,
     category: 'Presensi',
     actor: user.name,
   });
 
   res.status(201).json({ record });
+});
+
+app.patch('/api/attendance/:id/drive', requireAuth, (req: AuthedRequest, res) => {
+  const found = attendanceRecords.find((a) => a.id === req.params.id);
+  if (!found) {
+    res.status(404).json({ error: 'Catatan presensi tidak ditemukan.' });
+    return;
+  }
+  if (
+    req.authUser!.role === 'student' &&
+    found.userId !== req.authUser!.id &&
+    !req.authUser!.isDemo
+  ) {
+    res.status(403).json({ error: 'Tidak memiliki izin memperbarui catatan presensi ini.' });
+    return;
+  }
+  const driveFileId = sanitizeText(req.body?.driveFileId, 120);
+  const driveWebViewLink = sanitizeImageUrl(req.body?.driveWebViewLink);
+  if (driveFileId) found.driveFileId = driveFileId;
+  if (driveWebViewLink) found.driveWebViewLink = driveWebViewLink;
+  res.json({ record: found });
+});
+
+// Full School Recap Export Payload (for Admin/Teacher Google Drive Sync & Backup)
+app.get('/api/recap/full', requireAuth, requireRole(['admin', 'teacher']), (_req, res) => {
+  const studentDir: StudentDirectoryRecord[] = Array.from(users.values())
+    .filter((u) => u.role === 'student')
+    .map((u) => ({
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      nis: u.nisOrNip,
+      className: u.className || 'XI IPA 1',
+      dateOfBirth: u.dateOfBirth || '2009-01-01',
+      photoUrl: u.photoUrl || '/src/assets/images/avatar_principal_portrait_1796032732611.jpg',
+    }));
+
+  const teacherDir: TeacherDirectoryRecord[] = Array.from(users.values())
+    .filter((u) => u.role === 'teacher')
+    .map((u) => ({
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      nip: u.nisOrNip,
+      subject: u.subject || u.className || 'Pengampu Mapel',
+      isBkCounselor: Boolean(u.isBkCounselor),
+      photoUrl: u.photoUrl || '/src/assets/images/avatar_principal_portrait_1796032732611.jpg',
+    }));
+
+  res.json({
+    exportedAt: new Date().toISOString(),
+    schoolName: SCHOOL_NAME,
+    monitoring: buildMonitoringSummaries(true),
+    attendance: attendanceRecords,
+    students: studentDir,
+    teachers: teacherDir,
+    schedules: activitySchedules,
+    extracurriculars,
+    grades: gradeRecords,
+    bkDiagnostics: bkDiagnosticSubmissions,
+    bkPersonality: bkPersonalitySubmissions,
+    bkMentees,
+  });
+});
+
+// --- Ekstrakurikuler Endpoints ---
+app.get('/api/extracurriculars', (_req, res) => {
+  res.json({ items: extracurriculars });
+});
+
+app.post('/api/extracurriculars', requireAuth, requireRole(['admin']), (req: AuthedRequest, res) => {
+  const name = sanitizeText(req.body?.name, 100);
+  const category = [
+    'Keagamaan',
+    'Sains & Teknologi',
+    'Olahraga & Bela Diri',
+    'Seni & Literasi',
+    'Kepemimpinan',
+  ].includes(req.body?.category)
+    ? (req.body.category as ExtracurricularItem['category'])
+    : 'Keagamaan';
+  const coach = sanitizeText(req.body?.coach, 80);
+  const schedule = sanitizeText(req.body?.schedule, 80);
+  const location = sanitizeText(req.body?.location, 80);
+  const description = sanitizeText(req.body?.description, 420);
+  const imageUrl =
+    sanitizeImageUrl(req.body?.imageUrl) ||
+    '/src/assets/images/news_school_library_1796032731939.jpg';
+
+  if (name.length < 3 || coach.length < 3) {
+    res.status(400).json({ error: 'Nama ekstrakurikuler dan pembina wajib diisi.' });
+    return;
+  }
+
+  const item: ExtracurricularItem = {
+    id: `ekskul-${crypto.randomUUID().slice(0, 8)}`,
+    name,
+    category,
+    coach,
+    schedule: schedule || 'Sabtu · 14:00 – 16:00 WIB',
+    location: location || 'Lingkungan MAS Uswatun Hasanah',
+    description: description || 'Kegiatan pengembangan minat dan bakat peserta didik madrasah.',
+    imageUrl,
+  };
+  extracurriculars.unshift(item);
+  broadcastNotification({
+    title: `Ekstrakurikuler Baru: ${item.name}`,
+    message: `${req.authUser!.name} menambahkan kegiatan ekstrakurikuler ${item.name}.`,
+    category: 'Pengumuman',
+    actor: req.authUser!.name,
+  });
+  res.status(201).json({ item });
+});
+
+app.put('/api/extracurriculars/:id', requireAuth, requireRole(['admin']), (req: AuthedRequest, res) => {
+  const item = extracurriculars.find((e) => e.id === req.params.id);
+  if (!item) {
+    res.status(404).json({ error: 'Data ekstrakurikuler tidak ditemukan.' });
+    return;
+  }
+  const name = sanitizeText(req.body?.name, 100);
+  if (name.length >= 3) item.name = name;
+  if (
+    [
+      'Keagamaan',
+      'Sains & Teknologi',
+      'Olahraga & Bela Diri',
+      'Seni & Literasi',
+      'Kepemimpinan',
+    ].includes(req.body?.category)
+  ) {
+    item.category = req.body.category as ExtracurricularItem['category'];
+  }
+  const coach = sanitizeText(req.body?.coach, 80);
+  if (coach) item.coach = coach;
+  const schedule = sanitizeText(req.body?.schedule, 80);
+  if (schedule) item.schedule = schedule;
+  const location = sanitizeText(req.body?.location, 80);
+  if (location) item.location = location;
+  const description = sanitizeText(req.body?.description, 420);
+  if (description) item.description = description;
+  const img = sanitizeImageUrl(req.body?.imageUrl);
+  if (img) item.imageUrl = img;
+
+  res.json({ item });
+});
+
+app.delete('/api/extracurriculars/:id', requireAuth, requireRole(['admin']), (req: AuthedRequest, res) => {
+  const idx = extracurriculars.findIndex((e) => e.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Data ekstrakurikuler tidak ditemukan.' });
+    return;
+  }
+  extracurriculars.splice(idx, 1);
+  res.json({ deletedId: req.params.id });
+});
+
+// --- Jadwal Kegiatan Endpoints ---
+app.get('/api/schedules', (_req, res) => {
+  res.json({ items: activitySchedules });
+});
+
+app.post('/api/schedules', requireAuth, requireRole(['admin']), (req: AuthedRequest, res) => {
+  const title = sanitizeText(req.body?.title, 100);
+  const category = [
+    'Pembelajaran',
+    'Kegiatan Madrasah',
+    'Ujian & Asesmen',
+    'Ekstrakurikuler',
+  ].includes(req.body?.category)
+    ? (req.body.category as ActivityScheduleItem['category'])
+    : 'Kegiatan Madrasah';
+  const dayOrDate = sanitizeText(req.body?.dayOrDate, 40) || 'Senin';
+  const timeRange = sanitizeText(req.body?.timeRange, 40) || '07:30 – 09:00 WIB';
+  const room = sanitizeText(req.body?.room, 60) || 'Aula Madrasah';
+  const picName = sanitizeText(req.body?.picName, 80) || req.authUser!.name;
+  const targetClass = sanitizeText(req.body?.targetClass, 40) || 'Semua Kelas';
+
+  if (title.length < 3) {
+    res.status(400).json({ error: 'Nama jadwal kegiatan minimal 3 karakter.' });
+    return;
+  }
+  const item: ActivityScheduleItem = {
+    id: `sch-${crypto.randomUUID().slice(0, 8)}`,
+    title,
+    category,
+    dayOrDate,
+    timeRange,
+    room,
+    picName,
+    targetClass,
+  };
+  activitySchedules.unshift(item);
+  broadcastNotification({
+    title: `Jadwal Kegiatan Baru: ${item.title}`,
+    message: `${item.dayOrDate} pukul ${item.timeRange} di ${item.room} (${item.targetClass}).`,
+    category: 'Pengumuman',
+    actor: req.authUser!.name,
+  });
+  res.status(201).json({ item });
+});
+
+app.put('/api/schedules/:id', requireAuth, requireRole(['admin']), (req, res) => {
+  const item = activitySchedules.find((s) => s.id === req.params.id);
+  if (!item) {
+    res.status(404).json({ error: 'Jadwal tidak ditemukan.' });
+    return;
+  }
+  const title = sanitizeText(req.body?.title, 100);
+  if (title.length >= 3) item.title = title;
+  if (
+    ['Pembelajaran', 'Kegiatan Madrasah', 'Ujian & Asesmen', 'Ekstrakurikuler'].includes(
+      req.body?.category
+    )
+  ) {
+    item.category = req.body.category as ActivityScheduleItem['category'];
+  }
+  const dayOrDate = sanitizeText(req.body?.dayOrDate, 40);
+  if (dayOrDate) item.dayOrDate = dayOrDate;
+  const timeRange = sanitizeText(req.body?.timeRange, 40);
+  if (timeRange) item.timeRange = timeRange;
+  const room = sanitizeText(req.body?.room, 60);
+  if (room) item.room = room;
+  const picName = sanitizeText(req.body?.picName, 80);
+  if (picName) item.picName = picName;
+  const targetClass = sanitizeText(req.body?.targetClass, 40);
+  if (targetClass) item.targetClass = targetClass;
+  res.json({ item });
+});
+
+app.delete('/api/schedules/:id', requireAuth, requireRole(['admin']), (req, res) => {
+  const idx = activitySchedules.findIndex((s) => s.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Jadwal tidak ditemukan.' });
+    return;
+  }
+  activitySchedules.splice(idx, 1);
+  res.json({ deletedId: req.params.id });
+});
+
+// --- Admin Master Data Siswa & Guru CRUD ---
+app.get('/api/admin/students', requireAuth, requireRole(['admin', 'teacher']), (_req, res) => {
+  const items: StudentDirectoryRecord[] = Array.from(users.values())
+    .filter((u) => u.role === 'student')
+    .map((u) => ({
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      nis: u.nisOrNip,
+      className: u.className || 'XI IPA 1',
+      dateOfBirth: u.dateOfBirth || '2009-01-01',
+      photoUrl: u.photoUrl || '/src/assets/images/avatar_principal_portrait_1796032732611.jpg',
+    }));
+  res.json({ items });
+});
+
+app.post('/api/admin/students', requireAuth, requireRole(['admin']), (req: AuthedRequest, res) => {
+  const name = sanitizeText(req.body?.name, 80);
+  const email = sanitizeText(req.body?.email, 120).toLowerCase();
+  const nis = sanitizeText(req.body?.nis, 24) || `2026${Math.floor(1000 + Math.random() * 8999)}`;
+  const className = sanitizeText(req.body?.className, 32) || 'X MIPA 1';
+  const dateOfBirth = sanitizeText(req.body?.dateOfBirth, 20) || '2009-01-01';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const photoUrl =
+    sanitizeImageUrl(req.body?.photoUrl) ||
+    '/src/assets/images/avatar_principal_portrait_1796032732611.jpg';
+
+  if (name.length < 3 || !email.includes('@') || password.length < 6) {
+    res.status(400).json({
+      error: 'Nama siswa minimal 3 karakter, email valid, dan password login minimal 6 karakter.',
+    });
+    return;
+  }
+  if (emailIndex.has(email)) {
+    res.status(409).json({ error: 'Email siswa sudah digunakan.' });
+    return;
+  }
+
+  const newUser: StoredUser = {
+    id: `stu-${crypto.randomUUID().slice(0, 8)}`,
+    name,
+    email,
+    role: 'student',
+    nisOrNip: nis,
+    className,
+    dateOfBirth,
+    photoUrl,
+    passwordHash: hashPassword(password),
+  };
+  users.set(newUser.id, newUser);
+  emailIndex.set(email, newUser.id);
+
+  res.status(201).json({
+    item: {
+      id: newUser.id,
+      name: newUser.name,
+      email: newUser.email,
+      nis: newUser.nisOrNip,
+      className: newUser.className,
+      dateOfBirth: newUser.dateOfBirth,
+      photoUrl: newUser.photoUrl,
+    },
+  });
+});
+
+app.put('/api/admin/students/:id', requireAuth, requireRole(['admin']), (req, res) => {
+  const found = users.get(req.params.id);
+  if (!found || found.role !== 'student') {
+    res.status(404).json({ error: 'Data siswa tidak ditemukan.' });
+    return;
+  }
+  const name = sanitizeText(req.body?.name, 80);
+  const email = sanitizeText(req.body?.email, 120).toLowerCase();
+  const nis = sanitizeText(req.body?.nis, 24);
+  const className = sanitizeText(req.body?.className, 32);
+  const dateOfBirth = sanitizeText(req.body?.dateOfBirth, 20);
+  const photoUrl = sanitizeImageUrl(req.body?.photoUrl);
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  if (email && email !== found.email) {
+    if (emailIndex.has(email)) {
+      res.status(409).json({ error: 'Email tersebut sudah terdaftar pada akun lain.' });
+      return;
+    }
+    emailIndex.delete(found.email);
+    found.email = email;
+    emailIndex.set(email, found.id);
+  }
+  if (name.length >= 3) found.name = name;
+  if (nis) found.nisOrNip = nis;
+  if (className) found.className = className;
+  if (dateOfBirth) found.dateOfBirth = dateOfBirth;
+  if (photoUrl) found.photoUrl = photoUrl;
+  if (password.length > 0) {
+    if (password.length < 6) {
+      res.status(400).json({ error: 'Password login baru minimal 6 karakter.' });
+      return;
+    }
+    found.passwordHash = hashPassword(password);
+  }
+
+  res.json({
+    item: {
+      id: found.id,
+      name: found.name,
+      email: found.email,
+      nis: found.nisOrNip,
+      className: found.className || 'XI IPA 1',
+      dateOfBirth: found.dateOfBirth || '2009-01-01',
+      photoUrl: found.photoUrl || '/src/assets/images/avatar_principal_portrait_1796032732611.jpg',
+    },
+  });
+});
+
+app.delete('/api/admin/students/:id', requireAuth, requireRole(['admin']), (req, res) => {
+  const found = users.get(req.params.id);
+  if (!found || found.role !== 'student') {
+    res.status(404).json({ error: 'Data siswa tidak ditemukan.' });
+    return;
+  }
+  users.delete(found.id);
+  emailIndex.delete(found.email);
+  res.json({ deletedId: found.id });
+});
+
+app.get('/api/admin/teachers', requireAuth, requireRole(['admin', 'teacher']), (_req, res) => {
+  const items: TeacherDirectoryRecord[] = Array.from(users.values())
+    .filter((u) => u.role === 'teacher')
+    .map((u) => ({
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      nip: u.nisOrNip,
+      subject: u.subject || u.className || 'Pengampu Mapel',
+      isBkCounselor: Boolean(u.isBkCounselor),
+      photoUrl: u.photoUrl || '/src/assets/images/avatar_principal_portrait_1796032732611.jpg',
+    }));
+  res.json({ items });
+});
+
+app.post('/api/admin/teachers', requireAuth, requireRole(['admin']), (req, res) => {
+  const name = sanitizeText(req.body?.name, 80);
+  const email = sanitizeText(req.body?.email, 120).toLowerCase();
+  const nip = sanitizeText(req.body?.nip, 32) || `NIP-${Math.floor(100000 + Math.random() * 899999)}`;
+  const subject = sanitizeText(req.body?.subject, 80) || 'Pengampu Mapel';
+  const isBkCounselor = Boolean(req.body?.isBkCounselor);
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const photoUrl =
+    sanitizeImageUrl(req.body?.photoUrl) ||
+    '/src/assets/images/avatar_principal_portrait_1796032732611.jpg';
+
+  if (name.length < 3 || !email.includes('@') || password.length < 6) {
+    res.status(400).json({
+      error: 'Nama guru minimal 3 karakter, email valid, dan password login minimal 6 karakter.',
+    });
+    return;
+  }
+  if (emailIndex.has(email)) {
+    res.status(409).json({ error: 'Email guru sudah terdaftar.' });
+    return;
+  }
+
+  const created: StoredUser = {
+    id: `tch-${crypto.randomUUID().slice(0, 8)}`,
+    name,
+    email,
+    role: 'teacher',
+    nisOrNip: nip,
+    className: subject,
+    subject,
+    isBkCounselor,
+    photoUrl,
+    passwordHash: hashPassword(password),
+  };
+  users.set(created.id, created);
+  emailIndex.set(email, created.id);
+
+  res.status(201).json({
+    item: {
+      id: created.id,
+      name: created.name,
+      email: created.email,
+      nip: created.nisOrNip,
+      subject: created.subject || subject,
+      isBkCounselor: Boolean(created.isBkCounselor),
+      photoUrl: created.photoUrl,
+    },
+  });
+});
+
+app.put('/api/admin/teachers/:id', requireAuth, requireRole(['admin']), (req, res) => {
+  const found = users.get(req.params.id);
+  if (!found || found.role !== 'teacher') {
+    res.status(404).json({ error: 'Data guru tidak ditemukan.' });
+    return;
+  }
+  const name = sanitizeText(req.body?.name, 80);
+  const email = sanitizeText(req.body?.email, 120).toLowerCase();
+  const nip = sanitizeText(req.body?.nip, 32);
+  const subject = sanitizeText(req.body?.subject, 80);
+  const photoUrl = sanitizeImageUrl(req.body?.photoUrl);
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  if (email && email !== found.email) {
+    if (emailIndex.has(email)) {
+      res.status(409).json({ error: 'Email guru sudah digunakan akun lain.' });
+      return;
+    }
+    emailIndex.delete(found.email);
+    found.email = email;
+    emailIndex.set(email, found.id);
+  }
+  if (name.length >= 3) found.name = name;
+  if (nip) found.nisOrNip = nip;
+  if (subject) {
+    found.subject = subject;
+    found.className = subject;
+  }
+  if (typeof req.body?.isBkCounselor === 'boolean') {
+    found.isBkCounselor = req.body.isBkCounselor;
+  }
+  if (photoUrl) found.photoUrl = photoUrl;
+  if (password.length > 0) {
+    if (password.length < 6) {
+      res.status(400).json({ error: 'Password login baru minimal 6 karakter.' });
+      return;
+    }
+    found.passwordHash = hashPassword(password);
+  }
+
+  res.json({
+    item: {
+      id: found.id,
+      name: found.name,
+      email: found.email,
+      nip: found.nisOrNip,
+      subject: found.subject || found.className || 'Pengampu Mapel',
+      isBkCounselor: Boolean(found.isBkCounselor),
+      photoUrl: found.photoUrl || '/src/assets/images/avatar_principal_portrait_1796032732611.jpg',
+    },
+  });
+});
+
+app.delete('/api/admin/teachers/:id', requireAuth, requireRole(['admin']), (req, res) => {
+  const found = users.get(req.params.id);
+  if (!found || found.role !== 'teacher') {
+    res.status(404).json({ error: 'Data guru tidak ditemukan.' });
+    return;
+  }
+  users.delete(found.id);
+  emailIndex.delete(found.email);
+  res.json({ deletedId: found.id });
+});
+
+// --- BK Self-Service (Assesment Diagnostik, Tes Kepribadian, & Daftar Siswa Didik) ---
+app.get('/api/bk/diagnostics', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const mySubmissions =
+    user.role === 'student'
+      ? bkDiagnosticSubmissions.filter(
+          (s) => s.userId === user.id || (user.isDemo && s.userId === demoStudent.id)
+        )
+      : bkDiagnosticSubmissions;
+  res.json({ questions: bkDiagnosticQuestions, submissions: mySubmissions });
+});
+
+app.post('/api/bk/diagnostics/questions', requireAuth, requireRole(['teacher', 'admin']), (req, res) => {
+  const category = [
+    'Kesiapan Belajar',
+    'Kesehatan Mental',
+    'Karir & Masa Depan',
+    'Kedisiplinan',
+  ].includes(req.body?.category)
+    ? (req.body.category as BkDiagnosticQuestion['category'])
+    : 'Kesiapan Belajar';
+  const prompt = sanitizeText(req.body?.prompt, 260);
+  const rawOptions = Array.isArray(req.body?.options) ? req.body.options : [];
+  const options = rawOptions
+    .slice(0, 5)
+    .map((o: { label?: unknown; score?: unknown }, idx: number) => ({
+      label: sanitizeText(o?.label, 140),
+      score: Math.min(4, Math.max(1, Number(o?.score) || 4 - idx)),
+    }))
+    .filter((o: { label: string }) => o.label.length > 0);
+
+  if (prompt.length < 6 || options.length < 2) {
+    res.status(400).json({ error: 'Pertanyaan diagnostik minimal 6 karakter dengan minimal 2 pilihan jawaban.' });
+    return;
+  }
+  const created: BkDiagnosticQuestion = {
+    id: `diag-${crypto.randomUUID().slice(0, 8)}`,
+    category,
+    prompt,
+    options,
+  };
+  bkDiagnosticQuestions.push(created);
+  res.status(201).json({ question: created });
+});
+
+app.put('/api/bk/diagnostics/questions/:id', requireAuth, requireRole(['teacher', 'admin']), (req, res) => {
+  const q = bkDiagnosticQuestions.find((item) => item.id === req.params.id);
+  if (!q) {
+    res.status(404).json({ error: 'Pertanyaan diagnostik tidak ditemukan.' });
+    return;
+  }
+  const prompt = sanitizeText(req.body?.prompt, 260);
+  if (prompt.length >= 6) q.prompt = prompt;
+  if (
+    ['Kesiapan Belajar', 'Kesehatan Mental', 'Karir & Masa Depan', 'Kedisiplinan'].includes(
+      req.body?.category
+    )
+  ) {
+    q.category = req.body.category as BkDiagnosticQuestion['category'];
+  }
+  if (Array.isArray(req.body?.options)) {
+    const cleaned = req.body.options
+      .slice(0, 5)
+      .map((o: { label?: unknown; score?: unknown }, idx: number) => ({
+        label: sanitizeText(o?.label, 140),
+        score: Math.min(4, Math.max(1, Number(o?.score) || 4 - idx)),
+      }))
+      .filter((o: { label: string }) => o.label.length > 0);
+    if (cleaned.length >= 2) q.options = cleaned;
+  }
+  res.json({ question: q });
+});
+
+app.delete('/api/bk/diagnostics/questions/:id', requireAuth, requireRole(['teacher', 'admin']), (req, res) => {
+  const idx = bkDiagnosticQuestions.findIndex((item) => item.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Pertanyaan tidak ditemukan.' });
+    return;
+  }
+  bkDiagnosticQuestions.splice(idx, 1);
+  res.json({ deletedId: req.params.id });
+});
+
+app.post('/api/bk/diagnostics/submit', requireAuth, (req: AuthedRequest, res) => {
+  const rawAnswers = (req.body?.answers || {}) as Record<string, unknown>;
+  if (bkDiagnosticQuestions.length === 0) {
+    res.status(400).json({ error: 'Belum ada pertanyaan diagnostik BK yang tersedia.' });
+    return;
+  }
+  let totalScore = 0;
+  let maxScore = 0;
+  const answers: BkDiagnosticSubmission['answers'] = [];
+
+  for (const q of bkDiagnosticQuestions) {
+    const maxOpt = Math.max(...q.options.map((o) => o.score), 4);
+    maxScore += maxOpt;
+    const chosenIdx = Number(rawAnswers[q.id]);
+    const opt =
+      Number.isInteger(chosenIdx) && chosenIdx >= 0 && chosenIdx < q.options.length
+        ? q.options[chosenIdx]
+        : q.options[q.options.length - 1];
+    totalScore += opt.score;
+    answers.push({
+      questionId: q.id,
+      prompt: q.prompt,
+      chosenLabel: opt.label,
+      score: opt.score,
+    });
+  }
+
+  const percentage = maxScore > 0 ? Math.round((totalScore / maxScore) * 100) : 0;
+  let levelLabel = 'Perlu Pendampingan Intensif Guru BK';
+  let recommendation =
+    'Disarankan segera menjadwalkan sesi konseling tatap muka bersama Guru BK untuk menyusun strategi belajar dan pengelolaan beban tugas.';
+  if (percentage >= 80) {
+    levelLabel = 'Sangat Siap & Mandiri';
+    recommendation =
+      'Kesiapan belajar, kedisiplinan, dan arah karir sangat baik. Pertahankan konsistensi serta eksplorasi prestasi olimpiade/PTN impian.';
+  } else if (percentage >= 60) {
+    levelLabel = 'Cukup Baik & Berkembang';
+    recommendation =
+      'Fondasi belajar sudah baik. Tingkatkan penjadwalan mingguan dan diskusikan opsi peminatan lanjutan bersama Guru BK.';
+  }
+
+  const submission: BkDiagnosticSubmission = {
+    id: `bkdiag-${crypto.randomUUID().slice(0, 8)}`,
+    userId: req.authUser!.id,
+    studentName: req.authUser!.name,
+    className: req.authUser!.className || 'XI IPA 1',
+    submittedAt: new Date().toISOString(),
+    totalScore,
+    maxScore,
+    percentage,
+    levelLabel,
+    recommendation,
+    answers,
+  };
+  bkDiagnosticSubmissions.unshift(submission);
+  res.status(201).json({ submission });
+});
+
+app.get('/api/bk/personality', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const mySubmissions =
+    user.role === 'student'
+      ? bkPersonalitySubmissions.filter(
+          (s) => s.userId === user.id || (user.isDemo && s.userId === demoStudent.id)
+        )
+      : bkPersonalitySubmissions;
+  res.json({ questions: bkPersonalityQuestions, submissions: mySubmissions });
+});
+
+app.post('/api/bk/personality/questions', requireAuth, requireRole(['teacher', 'admin']), (req, res) => {
+  const prompt = sanitizeText(req.body?.prompt, 260);
+  const rawOptions = Array.isArray(req.body?.options) ? req.body.options : [];
+  const validDims: PersonalityDimension[] = ['Analitis', 'Kreatif', 'Sosial', 'Praktis'];
+  const options = rawOptions
+    .slice(0, 4)
+    .map((o: { label?: unknown; dimension?: unknown; weight?: unknown }, idx: number) => ({
+      label: sanitizeText(o?.label, 140),
+      dimension: validDims.includes(o?.dimension as PersonalityDimension)
+        ? (o.dimension as PersonalityDimension)
+        : validDims[idx % validDims.length],
+      weight: Math.min(5, Math.max(1, Number(o?.weight) || 3)),
+    }))
+    .filter((o: { label: string }) => o.label.length > 0);
+
+  if (prompt.length < 6 || options.length < 2) {
+    res.status(400).json({ error: 'Pertanyaan tes kepribadian minimal 6 karakter dan 2 pilihan.' });
+    return;
+  }
+  const created: BkPersonalityQuestion = {
+    id: `pers-${crypto.randomUUID().slice(0, 8)}`,
+    prompt,
+    options,
+  };
+  bkPersonalityQuestions.push(created);
+  res.status(201).json({ question: created });
+});
+
+app.put('/api/bk/personality/questions/:id', requireAuth, requireRole(['teacher', 'admin']), (req, res) => {
+  const q = bkPersonalityQuestions.find((item) => item.id === req.params.id);
+  if (!q) {
+    res.status(404).json({ error: 'Pertanyaan tes kepribadian tidak ditemukan.' });
+    return;
+  }
+  const prompt = sanitizeText(req.body?.prompt, 260);
+  if (prompt.length >= 6) q.prompt = prompt;
+  const validDims: PersonalityDimension[] = ['Analitis', 'Kreatif', 'Sosial', 'Praktis'];
+  if (Array.isArray(req.body?.options)) {
+    const cleaned = req.body.options
+      .slice(0, 4)
+      .map((o: { label?: unknown; dimension?: unknown; weight?: unknown }, idx: number) => ({
+        label: sanitizeText(o?.label, 140),
+        dimension: validDims.includes(o?.dimension as PersonalityDimension)
+          ? (o.dimension as PersonalityDimension)
+          : validDims[idx % validDims.length],
+        weight: Math.min(5, Math.max(1, Number(o?.weight) || 3)),
+      }))
+      .filter((o: { label: string }) => o.label.length > 0);
+    if (cleaned.length >= 2) q.options = cleaned;
+  }
+  res.json({ question: q });
+});
+
+app.delete('/api/bk/personality/questions/:id', requireAuth, requireRole(['teacher', 'admin']), (req, res) => {
+  const idx = bkPersonalityQuestions.findIndex((item) => item.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Pertanyaan tidak ditemukan.' });
+    return;
+  }
+  bkPersonalityQuestions.splice(idx, 1);
+  res.json({ deletedId: req.params.id });
+});
+
+app.post('/api/bk/personality/submit', requireAuth, (req: AuthedRequest, res) => {
+  const rawAnswers = (req.body?.answers || {}) as Record<string, unknown>;
+  if (bkPersonalityQuestions.length === 0) {
+    res.status(400).json({ error: 'Belum ada pertanyaan tes kepribadian yang tersedia.' });
+    return;
+  }
+
+  const scores: Record<PersonalityDimension, number> = {
+    Analitis: 0,
+    Kreatif: 0,
+    Sosial: 0,
+    Praktis: 0,
+  };
+
+  for (const q of bkPersonalityQuestions) {
+    const chosenIdx = Number(rawAnswers[q.id]);
+    const opt =
+      Number.isInteger(chosenIdx) && chosenIdx >= 0 && chosenIdx < q.options.length
+        ? q.options[chosenIdx]
+        : q.options[0];
+    scores[opt.dimension] += opt.weight;
+  }
+
+  const dominantType = (Object.keys(scores) as PersonalityDimension[]).sort(
+    (a, b) => scores[b] - scores[a]
+  )[0];
+
+  const profileMap: Record<PersonalityDimension, { summary: string; careers: string[] }> = {
+    Analitis: {
+      summary:
+        'Anda memiliki kekuatan berpikir logis, terstruktur, menyukai riset mendalam, serta teliti dalam memecahkan persoalan berbasis data.',
+      careers: ['Teknik Informatika & Sains Data', 'Matematika / Statistika', 'Farmasi & Riset Biomedis'],
+    },
+    Kreatif: {
+      summary:
+        'Anda imajinatif, orisinal, ekspresif, serta unggul dalam merancang konsep visual, komunikasi gagasan, dan solusi inovatif.',
+      careers: ['Arsitektur & Desain Komunikasi Visual', 'Media Digital & Jurnalistik', 'Bahasa & Sastra'],
+    },
+    Sosial: {
+      summary:
+        'Anda empatik, komunikatif, mampu menggerakkan kerja sama tim, dan terpanggil untuk membimbing serta melayani masyarakat.',
+      careers: ['Psikologi & Bimbingan Konseling', 'Pendidikan / Keguruan', 'Hukum & Komunikasi Publik'],
+    },
+    Praktis: {
+      summary:
+        'Anda sigap, berorientasi tindakan nyata, terampil secara teknis/lapangan, dan menyukai hasil kerja yang konkret dan terukur.',
+      careers: ['Teknik Sipil / Mesin / Elektro', 'Agroteknologi & Manajemen Operasi', 'Kedokteran Klinis'],
+    },
+  };
+
+  const submission: BkPersonalitySubmission = {
+    id: `bkpers-${crypto.randomUUID().slice(0, 8)}`,
+    userId: req.authUser!.id,
+    studentName: req.authUser!.name,
+    className: req.authUser!.className || 'XI IPA 1',
+    submittedAt: new Date().toISOString(),
+    dominantType,
+    summary: profileMap[dominantType].summary,
+    careerSuggestions: profileMap[dominantType].careers,
+    scores,
+  };
+  bkPersonalitySubmissions.unshift(submission);
+  res.status(201).json({ submission });
+});
+
+app.get('/api/bk/mentees', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const items =
+    user.role === 'student'
+      ? bkMentees.filter(
+          (m) =>
+            m.nis === user.nisOrNip ||
+            m.studentName.toLowerCase() === user.name.toLowerCase()
+        )
+      : bkMentees;
+  res.json({ items });
+});
+
+app.post('/api/bk/mentees', requireAuth, requireRole(['teacher', 'admin']), (req, res) => {
+  const studentName = sanitizeText(req.body?.studentName, 80);
+  const nis = sanitizeText(req.body?.nis, 24);
+  const className = sanitizeText(req.body?.className, 32) || 'XI IPA 1';
+  const homeroomTeacher = sanitizeText(req.body?.homeroomTeacher, 80) || 'Wali Kelas Madrasah';
+  const focusArea = sanitizeText(req.body?.focusArea, 160);
+  const counselorNote = sanitizeText(req.body?.counselorNote, 360);
+  const status = ['Pemantauan Rutin', 'Konseling Aktif', 'Selesai'].includes(req.body?.status)
+    ? (req.body.status as BkMenteeRecord['status'])
+    : 'Pemantauan Rutin';
+
+  if (studentName.length < 3 || !nis || focusArea.length < 4) {
+    res.status(400).json({ error: 'Nama siswa, NIS, dan bidang pembinaan BK wajib diisi.' });
+    return;
+  }
+
+  const created: BkMenteeRecord = {
+    id: `mentee-${crypto.randomUUID().slice(0, 8)}`,
+    studentName,
+    nis,
+    className,
+    homeroomTeacher,
+    focusArea,
+    counselorNote: counselorNote || 'Terdaftar dalam pemantauan Guru BK.',
+    status,
+    updatedAt: new Date().toISOString().slice(0, 10),
+  };
+  bkMentees.unshift(created);
+  res.status(201).json({ item: created });
+});
+
+app.put('/api/bk/mentees/:id', requireAuth, requireRole(['teacher', 'admin']), (req, res) => {
+  const item = bkMentees.find((m) => m.id === req.params.id);
+  if (!item) {
+    res.status(404).json({ error: 'Data siswa didik BK tidak ditemukan.' });
+    return;
+  }
+  const studentName = sanitizeText(req.body?.studentName, 80);
+  if (studentName.length >= 3) item.studentName = studentName;
+  const nis = sanitizeText(req.body?.nis, 24);
+  if (nis) item.nis = nis;
+  const className = sanitizeText(req.body?.className, 32);
+  if (className) item.className = className;
+  const homeroomTeacher = sanitizeText(req.body?.homeroomTeacher, 80);
+  if (homeroomTeacher) item.homeroomTeacher = homeroomTeacher;
+  const focusArea = sanitizeText(req.body?.focusArea, 160);
+  if (focusArea) item.focusArea = focusArea;
+  const counselorNote = sanitizeText(req.body?.counselorNote, 360);
+  if (counselorNote) item.counselorNote = counselorNote;
+  if (['Pemantauan Rutin', 'Konseling Aktif', 'Selesai'].includes(req.body?.status)) {
+    item.status = req.body.status as BkMenteeRecord['status'];
+  }
+  item.updatedAt = new Date().toISOString().slice(0, 10);
+  res.json({ item });
+});
+
+app.delete('/api/bk/mentees/:id', requireAuth, requireRole(['teacher', 'admin']), (req, res) => {
+  const idx = bkMentees.findIndex((m) => m.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Data siswa didik BK tidak ditemukan.' });
+    return;
+  }
+  bkMentees.splice(idx, 1);
+  res.json({ deletedId: req.params.id });
 });
 
 // Grades

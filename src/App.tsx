@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Menu, X } from 'lucide-react';
-import { AcademicPortal, PortalAuthGate } from './components/AcademicPortal.tsx';
+import { AcademicPortal, PortalAuthGate, type AdminSubTab } from './components/AcademicPortal.tsx';
 import {
+  EkstrakurikulerView,
   HomeView,
+  MonitoringView,
   NewsView,
   PpdbView,
   ProfilView,
@@ -30,6 +32,7 @@ type ActiveRoute = { kind: 'public'; section: PublicSection } | { kind: 'portal'
 
 export default function App() {
   const [route, setRoute] = useState<ActiveRoute>({ kind: 'public', section: 'home' });
+  const [initialAdminSubTab, setInitialAdminSubTab] = useState<AdminSubTab | undefined>(undefined);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Google Maps API key, geocoded campus coords & Demo Quota Defense state
@@ -179,7 +182,8 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const openPortal = (tab: PortalTab = 'dashboard') => {
+  const openPortal = (tab: PortalTab = 'dashboard', adminSubTab?: AdminSubTab) => {
+    setInitialAdminSubTab(adminSubTab);
     setRoute({ kind: 'portal', tab });
     setMobileMenuOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -296,7 +300,7 @@ export default function App() {
           </button>
 
           {/* Zone 2: Concise single-line nav links controlled by Admin */}
-          <nav className="hidden items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300 md:flex">
+          <nav className="hidden items-center gap-4 text-[13px] font-medium text-slate-600 dark:text-slate-300 xl:flex">
             <button
               type="button"
               onClick={() => navigatePublic('home')}
@@ -347,6 +351,32 @@ export default function App() {
                 {appearance.menus.berita.label}
               </button>
             )}
+            {(appearance.menus.ekstrakurikuler.visible || authUser?.role === 'admin') && (
+              <button
+                type="button"
+                onClick={() => navigatePublic('ekstrakurikuler')}
+                className={`shrink-0 whitespace-nowrap transition-colors hover:text-slate-950 dark:hover:text-white ${
+                  route.kind === 'public' && route.section === 'ekstrakurikuler'
+                    ? `font-semibold ${tokens.primaryText} underline decoration-2 underline-offset-8`
+                    : ''
+                }`}
+              >
+                {appearance.menus.ekstrakurikuler.label}
+              </button>
+            )}
+            {(appearance.menus.monitoring.visible || authUser?.role === 'admin') && (
+              <button
+                type="button"
+                onClick={() => navigatePublic('monitoring')}
+                className={`shrink-0 whitespace-nowrap transition-colors hover:text-slate-950 dark:hover:text-white ${
+                  route.kind === 'public' && route.section === 'monitoring'
+                    ? `font-semibold ${tokens.primaryText} underline decoration-2 underline-offset-8`
+                    : ''
+                }`}
+              >
+                {appearance.menus.monitoring.label}
+              </button>
+            )}
             {(appearance.menus.testimoni.visible || authUser?.role === 'admin') && (
               <button
                 type="button"
@@ -378,7 +408,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => openPortal(unreadCount > 0 && authUser ? 'notifikasi' : 'dashboard')}
-              className={`hidden min-h-[38px] shrink-0 whitespace-nowrap rounded-lg px-4 py-2 text-xs font-semibold transition-colors md:inline-flex md:items-center ${tokens.primaryBtn}`}
+              className={`hidden min-h-[38px] shrink-0 whitespace-nowrap rounded-lg px-4 py-2 text-xs font-semibold transition-colors sm:inline-flex sm:items-center ${tokens.primaryBtn}`}
             >
               {authUser
                 ? `${authUser.name.split(' ')[0]} · ${unreadCount > 0 ? `${unreadCount} Info` : 'Portal'}`
@@ -389,16 +419,16 @@ export default function App() {
               type="button"
               onClick={() => setMobileMenuOpen((prev) => !prev)}
               aria-label="Menu navigasi"
-              className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-200 md:hidden"
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-200 xl:hidden"
             >
               {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
           </div>
         </div>
 
-        {/* Mobile Drawer */}
+        {/* Mobile & Tablet Drawer */}
         {mobileMenuOpen && (
-          <div className="border-t border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900 md:hidden">
+          <div className="border-t border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900 xl:hidden">
             <div className="flex flex-col gap-1">
               <button
                 type="button"
@@ -432,6 +462,24 @@ export default function App() {
                   className="min-h-[44px] rounded-lg px-3 text-left text-sm font-medium text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-800"
                 >
                   {appearance.menus.berita.label}
+                </button>
+              )}
+              {(appearance.menus.ekstrakurikuler.visible || authUser?.role === 'admin') && (
+                <button
+                  type="button"
+                  onClick={() => navigatePublic('ekstrakurikuler')}
+                  className="min-h-[44px] rounded-lg px-3 text-left text-sm font-medium text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-800"
+                >
+                  {appearance.menus.ekstrakurikuler.label}
+                </button>
+              )}
+              {(appearance.menus.monitoring.visible || authUser?.role === 'admin') && (
+                <button
+                  type="button"
+                  onClick={() => navigatePublic('monitoring')}
+                  className="min-h-[44px] rounded-lg px-3 text-left text-sm font-medium text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-800"
+                >
+                  {appearance.menus.monitoring.label}
                 </button>
               )}
               {(appearance.menus.testimoni.visible || authUser?.role === 'admin') && (
@@ -509,6 +557,16 @@ export default function App() {
         {route.kind === 'public' && route.section === 'testimoni' && (
           <TestimonialsView appearance={appearance} />
         )}
+        {route.kind === 'public' && route.section === 'ekstrakurikuler' && (
+          <EkstrakurikulerView
+            authUser={authUser}
+            appearance={appearance}
+            onOpenAdminEkskul={() => openPortal('tampilan', 'ekskul')}
+          />
+        )}
+        {route.kind === 'public' && route.section === 'monitoring' && (
+          <MonitoringView authUser={authUser} token={token} appearance={appearance} />
+        )}
 
         {route.kind === 'portal' &&
           (!authUser || !token ? (
@@ -526,6 +584,7 @@ export default function App() {
               onContentChanged={() => void refreshPublicData()}
               onLogout={handleLogout}
               onMarkAllRead={handleMarkAllRead}
+              initialAdminSubTab={initialAdminSubTab}
             />
           ))}
       </main>
@@ -619,6 +678,24 @@ export default function App() {
                 className="hover:text-emerald-700 dark:hover:text-emerald-400"
               >
                 {appearance.menus.berita.label}
+              </button>
+            )}
+            {(appearance.menus.ekstrakurikuler.visible || authUser?.role === 'admin') && (
+              <button
+                type="button"
+                onClick={() => navigatePublic('ekstrakurikuler')}
+                className="hover:text-emerald-700 dark:hover:text-emerald-400"
+              >
+                {appearance.menus.ekstrakurikuler.label}
+              </button>
+            )}
+            {(appearance.menus.monitoring.visible || authUser?.role === 'admin') && (
+              <button
+                type="button"
+                onClick={() => navigatePublic('monitoring')}
+                className="hover:text-emerald-700 dark:hover:text-emerald-400"
+              >
+                {appearance.menus.monitoring.label}
               </button>
             )}
             {(appearance.menus.testimoni.visible || authUser?.role === 'admin') && (

@@ -7,6 +7,9 @@ export interface AuthUser {
   role: UserRole;
   nisOrNip: string;
   className?: string;
+  dateOfBirth?: string;
+  photoUrl?: string;
+  subject?: string;
   isDemo?: boolean;
 }
 
@@ -47,7 +50,142 @@ export interface AttendanceRecord {
   status: 'Hadir' | 'Izin' | 'Sakit';
   method: 'GPS Kampus' | 'Kode Kelas';
   distanceMeters?: number;
+  lat?: number;
+  lng?: number;
+  selfieUrl?: string;
+  driveFileId?: string;
+  driveWebViewLink?: string;
   note?: string;
+}
+
+export interface ExtracurricularItem {
+  id: string;
+  name: string;
+  category: 'Keagamaan' | 'Sains & Teknologi' | 'Olahraga & Bela Diri' | 'Seni & Literasi' | 'Kepemimpinan';
+  coach: string;
+  schedule: string;
+  location: string;
+  description: string;
+  imageUrl: string;
+}
+
+export interface ActivityScheduleItem {
+  id: string;
+  title: string;
+  category: 'Pembelajaran' | 'Kegiatan Madrasah' | 'Ujian & Asesmen' | 'Ekstrakurikuler';
+  dayOrDate: string;
+  timeRange: string;
+  room: string;
+  picName: string;
+  targetClass: string;
+}
+
+export interface StudentDirectoryRecord {
+  id: string;
+  name: string;
+  email: string;
+  nis: string;
+  className: string;
+  dateOfBirth: string;
+  photoUrl: string;
+}
+
+export interface TeacherDirectoryRecord {
+  id: string;
+  name: string;
+  email: string;
+  nip: string;
+  subject: string;
+  isBkCounselor: boolean;
+  photoUrl: string;
+}
+
+export interface MonitoringStudentSummary {
+  studentId: string;
+  name: string;
+  nis: string;
+  className: string;
+  photoUrl: string;
+  latestStatus: 'Hadir' | 'Izin' | 'Sakit' | 'Belum Presensi';
+  latestDate: string;
+  latestTime: string;
+  distanceMeters?: number;
+  selfieUrl?: string;
+  driveWebViewLink?: string;
+  presentCount: number;
+  excusedCount: number;
+  absentCount: number;
+  totalDays: number;
+  attendancePercentage: number;
+}
+
+export interface BkDiagnosticOption {
+  label: string;
+  score: number;
+}
+
+export interface BkDiagnosticQuestion {
+  id: string;
+  category: 'Kesiapan Belajar' | 'Kesehatan Mental' | 'Karir & Masa Depan' | 'Kedisiplinan';
+  prompt: string;
+  options: BkDiagnosticOption[];
+}
+
+export interface BkDiagnosticSubmission {
+  id: string;
+  userId: string;
+  studentName: string;
+  className: string;
+  submittedAt: string;
+  totalScore: number;
+  maxScore: number;
+  percentage: number;
+  levelLabel: string;
+  recommendation: string;
+  answers: Array<{
+    questionId: string;
+    prompt: string;
+    chosenLabel: string;
+    score: number;
+  }>;
+}
+
+export type PersonalityDimension = 'Analitis' | 'Kreatif' | 'Sosial' | 'Praktis';
+
+export interface BkPersonalityOption {
+  label: string;
+  dimension: PersonalityDimension;
+  weight: number;
+}
+
+export interface BkPersonalityQuestion {
+  id: string;
+  prompt: string;
+  options: BkPersonalityOption[];
+}
+
+export interface BkPersonalitySubmission {
+  id: string;
+  userId: string;
+  studentName: string;
+  className: string;
+  submittedAt: string;
+  dominantType: PersonalityDimension;
+  summary: string;
+  careerSuggestions: string[];
+  scores: Record<PersonalityDimension, number>;
+}
+
+export interface BkMenteeRecord {
+  id: string;
+  studentName: string;
+  nis: string;
+  className: string;
+  homeroomTeacher: string;
+  focusArea: string;
+  counselorNote: string;
+  status: 'Pemantauan Rutin' | 'Konseling Aktif' | 'Selesai';
+  updatedAt: string;
 }
 
 export interface GradeRecord {
@@ -189,6 +327,8 @@ export interface MenuVisibilityConfig {
   ppdb: MenuItemConfig;
   berita: MenuItemConfig;
   testimoni: MenuItemConfig;
+  ekstrakurikuler: MenuItemConfig;
+  monitoring: MenuItemConfig;
   presensi: MenuItemConfig;
   nilai: MenuItemConfig;
   perpustakaan: MenuItemConfig;
@@ -271,6 +411,8 @@ export interface SiteAppearanceSettings {
   ppdbOpen: boolean;
   assessmentPortalUrl: string;
   assessmentIntegrationMode: 'embed' | 'external';
+  campusLat?: number;
+  campusLng?: number;
   profile: ProfilePageSettings;
   menus: MenuVisibilityConfig;
   updatedAt: string;

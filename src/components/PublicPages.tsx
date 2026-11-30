@@ -1,13 +1,18 @@
 import { useState } from 'react';
 import {
+  Activity,
   ArrowRight,
   Award,
   BookOpen,
   Calendar,
+  Camera,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
+  Clock,
+  CloudUpload,
+  ExternalLink,
   FileCheck2,
   GraduationCap,
   HeartHandshake,
@@ -15,14 +20,28 @@ import {
   Newspaper,
   Pause,
   Play,
+  Plus,
   Quote,
+  RefreshCw,
   Search,
   Send,
   ShieldCheck,
+  Sparkles,
+  Trash2,
   UserCheck,
+  Users,
   X,
 } from 'lucide-react';
 import { apiRequest, formatIndonesianDate } from '../lib/api.ts';
+import {
+  GoogleSignInButton,
+  getCurrentGoogleUser,
+  getGoogleAccessToken,
+  googleSignIn,
+  initGoogleAuth,
+  syncSchoolRecapToDrive,
+  type FullRecapPayload,
+} from '../lib/googleDrive.ts';
 import {
   SCHOOL_ADDRESS,
   SCHOOL_LOGO_PATH,
@@ -32,6 +51,8 @@ import {
 } from '../lib/theme.ts';
 import type {
   AuthUser,
+  ExtracurricularItem,
+  MonitoringStudentSummary,
   NewsItem,
   PpdbApplicant,
   SiteAppearanceSettings,
@@ -39,7 +60,14 @@ import type {
 } from '../types/school.ts';
 import { SchoolMap } from './SchoolMap.tsx';
 
-export type PublicSection = 'home' | 'profil' | 'ppdb' | 'berita' | 'testimoni';
+export type PublicSection =
+  | 'home'
+  | 'profil'
+  | 'ppdb'
+  | 'berita'
+  | 'testimoni'
+  | 'ekstrakurikuler'
+  | 'monitoring';
 export type PortalTab =
   | 'dashboard'
   | 'presensi'
@@ -253,10 +281,26 @@ export function HomeView({
       action: () => onNavigatePublic('ppdb'),
     },
     {
+      key: 'ekstrakurikuler',
+      title: appearance.menus.ekstrakurikuler.label,
+      desc: 'Daftar kegiatan ekstrakurikuler keagamaan, riset robotika, pramuka, olahraga, dan seni beserta jadwal serta pembina.',
+      meta: 'Minat & Bakat Siswa',
+      icon: Sparkles,
+      action: () => onNavigatePublic('ekstrakurikuler'),
+    },
+    {
+      key: 'monitoring',
+      title: appearance.menus.monitoring.label,
+      desc: 'Pantauan langsung orang tua terhadap absensi harian, status hadir/izin/sakit, dan persentase kehadiran siswa.',
+      meta: 'Transparansi Orang Tua',
+      icon: Activity,
+      action: () => onNavigatePublic('monitoring'),
+    },
+    {
       key: 'presensi',
       title: appearance.menus.presensi.label,
-      desc: 'Pencatatan kehadiran harian terverifikasi kode sesi kelas atau GPS area madrasah dengan rekap otomatis.',
-      meta: 'Sinkronisasi real-time',
+      desc: 'Presensi mandiri siswa berbasis GPS radius maksimal 50 meter dari kampus, wajib foto selfie, dan sinkronisasi Drive.',
+      meta: 'GPS 50m + Selfie',
       icon: UserCheck,
       action: () => onOpenPortal('presensi'),
     },
@@ -279,8 +323,8 @@ export function HomeView({
     {
       key: 'bk',
       title: appearance.menus.bk.label,
-      desc: 'Penjadwalan sesi konsultasi akademik, karir PTN/PTKIN, dan layanan pribadi rahasia bersama guru konselor.',
-      meta: 'Opsi sesi privat',
+      desc: 'Layanan mandiri assessment diagnostik BK, tes kepribadian siswa, cetak hasil, dan jadwal konseling privat.',
+      meta: 'Diagnostik & Konseling',
       icon: HeartHandshake,
       action: () => onOpenPortal('bk'),
     },
@@ -1485,3 +1529,620 @@ export function NewsView({
     </div>
   );
 }
+
+export function EkstrakurikulerView({
+  authUser,
+  appearance,
+  onOpenAdminEkskul,
+}: {
+  authUser: AuthUser | null;
+  appearance: SiteAppearanceSettings;
+  onOpenAdminEkskul?: () => void;
+}) {
+  const tokens = getThemeTokens(appearance.themeId);
+  const cardRadius = getRadiusClass(appearance.borderRadius);
+
+  const [items, setItems] = useState<ExtracurricularItem[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState<'Semua' | ExtracurricularItem['category']>(
+    'Semua'
+  );
+
+  const loadItems = async () => {
+    try {
+      const data = await apiRequest<{ items: ExtracurricularItem[] }>('/api/extracurriculars');
+      setItems(data.items);
+      setLoaded(true);
+    } catch {
+      setLoaded(true);
+    }
+  };
+
+  if (!loaded) {
+    void loadItems();
+  }
+
+  const categories: Array<'Semua' | ExtracurricularItem['category']> = [
+    'Semua',
+    'Keagamaan',
+    'Sains & Teknologi',
+    'Olahraga & Bela Diri',
+    'Seni & Literasi',
+    'Kepemimpinan',
+  ];
+
+  const filtered =
+    categoryFilter === 'Semua' ? items : items.filter((item) => item.category === categoryFilter);
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-8 px-4 py-10 sm:px-6">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-6 dark:border-slate-800">
+        <div>
+          <p className={`text-xs font-medium ${tokens.primaryText}`}>
+            Pengembangan Bakat & Karakter · {SCHOOL_NAME}
+          </p>
+          <h1 className="mt-2 text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+            {appearance.menus.ekstrakurikuler.label} Madrasah
+          </h1>
+          <p className="mt-2 max-w-2xl text-sm text-slate-600 dark:text-slate-300">
+            Kegiatan pembinaan minat, bakat, kepemimpinan, riset, dan olahraga resmi bagi seluruh siswa {SCHOOL_NAME} Padalarang.
+          </p>
+        </div>
+        {authUser?.role === 'admin' && onOpenAdminEkskul && (
+          <button
+            type="button"
+            onClick={onOpenAdminEkskul}
+            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold ${tokens.primaryBtn}`}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Kelola Ekstrakurikuler (Admin)</span>
+          </button>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/70 p-1 dark:bg-slate-800">
+        {categories.map((cat) => (
+          <button
+            key={cat}
+            type="button"
+            onClick={() => setCategoryFilter(cat)}
+            className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              categoryFilter === cat
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+            }`}
+          >
+            {cat}
+          </button>
+        ))}
+      </div>
+
+      {filtered.length === 0 ? (
+        <div
+          className={`border border-slate-200 bg-white p-10 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 ${cardRadius}`}
+        >
+          Belum ada kegiatan ekstrakurikuler pada kategori ini.
+        </div>
+      ) : (
+        <div className="grid gap-6 md:grid-cols-2">
+          {filtered.map((item) => (
+            <article
+              key={item.id}
+              className={`flex flex-col overflow-hidden border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+            >
+              <div className="aspect-[16/9] w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
+                <SafeImage
+                  src={item.imageUrl}
+                  alt={item.name}
+                  className="h-full w-full object-cover"
+                  fallbackTitle={item.name}
+                />
+              </div>
+              <div className="flex flex-1 flex-col justify-between p-6">
+                <div>
+                  <p className={`text-xs font-semibold ${tokens.primaryText}`}>{item.category}</p>
+                  <h2 className="mt-1.5 text-xl font-bold text-slate-900 dark:text-white">
+                    {item.name}
+                  </h2>
+                  <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                    {item.description}
+                  </p>
+                </div>
+                <div className="mt-5 grid gap-2 border-t border-slate-100 pt-4 text-xs text-slate-600 sm:grid-cols-2 dark:border-slate-800 dark:text-slate-300">
+                  <div>
+                    <span className="text-slate-400">Pembina: </span>
+                    <span className="font-semibold text-slate-800 dark:text-white">{item.coach}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">Lokasi: </span>
+                    <span className="font-medium">{item.location}</span>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
+                      <Clock className="h-3.5 w-3.5 text-emerald-600" />
+                      {item.schedule}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function MonitoringView({
+  authUser,
+  token,
+  appearance,
+}: {
+  authUser: AuthUser | null;
+  token: string | null;
+  appearance: SiteAppearanceSettings;
+}) {
+  const tokens = getThemeTokens(appearance.themeId);
+  const cardRadius = getRadiusClass(appearance.borderRadius);
+
+  const [rows, setRows] = useState<MonitoringStudentSummary[]>([]);
+  const [classes, setClasses] = useState<string[]>([]);
+  const [summary, setSummary] = useState({
+    totalStudents: 0,
+    hadirCount: 0,
+    izinSakitCount: 0,
+    belumCount: 0,
+    averagePercentage: 0,
+  });
+  const [loaded, setLoaded] = useState(false);
+  const [selectedClass, setSelectedClass] = useState('Semua');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [previewSelfie, setPreviewSelfie] = useState<{
+    name: string;
+    url: string;
+    time: string;
+  } | null>(null);
+
+  // Google Drive Backup for Staff/Admin
+  const [googleConnected, setGoogleConnected] = useState(Boolean(getGoogleAccessToken()));
+  const [googleEmail, setGoogleEmail] = useState<string | null>(
+    getCurrentGoogleUser()?.email || null
+  );
+  const [showDriveConfirm, setShowDriveConfirm] = useState(false);
+  const [syncingDrive, setSyncingDrive] = useState(false);
+  const [driveResult, setDriveResult] = useState<{
+    message: string;
+    folderUrl?: string;
+    isError?: boolean;
+  } | null>(null);
+
+  const refreshMonitoring = async () => {
+    try {
+      const data = await apiRequest<{
+        items: MonitoringStudentSummary[];
+        classes: string[];
+        summary: {
+          totalStudents: number;
+          hadirCount: number;
+          izinSakitCount: number;
+          belumCount: number;
+          averagePercentage: number;
+        };
+      }>('/api/monitoring', { token: token || undefined });
+      setRows(data.items);
+      setClasses(data.classes);
+      setSummary(data.summary);
+      setLoaded(true);
+    } catch {
+      setLoaded(true);
+    }
+  };
+
+  if (!loaded) {
+    void refreshMonitoring();
+    initGoogleAuth(
+      (user) => {
+        setGoogleConnected(true);
+        setGoogleEmail(user.email);
+      },
+      () => {
+        setGoogleConnected(false);
+      }
+    );
+  }
+
+  const filtered = rows.filter((item) => {
+    const classMatch = selectedClass === 'Semua' || item.className === selectedClass;
+    const q = searchQuery.trim().toLowerCase();
+    const textMatch =
+      !q ||
+      item.name.toLowerCase().includes(q) ||
+      item.nis.toLowerCase().includes(q) ||
+      item.className.toLowerCase().includes(q);
+    return classMatch && textMatch;
+  });
+
+  const handleGoogleConnect = async () => {
+    setDriveResult(null);
+    try {
+      const res = await googleSignIn();
+      setGoogleConnected(true);
+      setGoogleEmail(res.user.email);
+    } catch (err) {
+      setDriveResult({
+        message: err instanceof Error ? err.message : 'Gagal menghubungkan akun Google.',
+        isError: true,
+      });
+    }
+  };
+
+  const handleConfirmSyncDrive = async () => {
+    if (!token) return;
+    const accessToken = getGoogleAccessToken();
+    if (!accessToken) {
+      setShowDriveConfirm(false);
+      setDriveResult({
+        message: 'Silakan klik Sign in with Google terlebih dahulu.',
+        isError: true,
+      });
+      return;
+    }
+    setSyncingDrive(true);
+    setDriveResult(null);
+    try {
+      const recap = await apiRequest<FullRecapPayload>('/api/recap/full', { token });
+      const res = await syncSchoolRecapToDrive(accessToken, recap);
+      setShowDriveConfirm(false);
+      setDriveResult({
+        message: `Berhasil menyimpan ${res.uploadedFiles.length} berkas rekap (termasuk ${res.selfieCount} foto selfie presensi) ke Google Drive.`,
+        folderUrl: res.folderUrl,
+      });
+    } catch (err) {
+      setShowDriveConfirm(false);
+      setDriveResult({
+        message: err instanceof Error ? err.message : 'Gagal mengunggah rekap ke Google Drive.',
+        isError: true,
+      });
+    } finally {
+      setSyncingDrive(false);
+    }
+  };
+
+  const isStaff = authUser?.role === 'admin' || authUser?.role === 'teacher';
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-8 px-4 py-10 sm:px-6">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-6 dark:border-slate-800">
+        <div>
+          <p className={`text-xs font-medium ${tokens.primaryText}`}>
+            Transparansi Kehadiran Untuk Orang Tua · {SCHOOL_NAME}
+          </p>
+          <h1 className="mt-2 text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+            {appearance.menus.monitoring.label}
+          </h1>
+          <p className="mt-2 max-w-2xl text-sm text-slate-600 dark:text-slate-300">
+            Orang tua dan wali murid dapat memantau langsung status absensi harian (Hadir, Izin, Sakit, atau Belum Presensi) beserta persentase kehadiran seluruh peserta didik.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void refreshMonitoring()}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>Segarkan Data</span>
+          </button>
+
+          {isStaff &&
+            (!googleConnected ? (
+              <GoogleSignInButton onClick={handleGoogleConnect} label="Sign in with Google (Drive)" />
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowDriveConfirm(true)}
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold ${tokens.primaryBtn}`}
+              >
+                <CloudUpload className="h-4 w-4" />
+                <span>Simpan Rekap & Selfie ke Drive</span>
+              </button>
+            ))}
+        </div>
+      </div>
+
+      {driveResult && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-medium ${
+            driveResult.isError
+              ? 'border-red-200 bg-red-50 text-red-800 dark:border-red-900 dark:bg-red-950/60 dark:text-red-200'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200'
+          }`}
+        >
+          <span>{driveResult.message}</span>
+          {driveResult.folderUrl && (
+            <a
+              href={driveResult.folderUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-semibold underline"
+            >
+              <span>Buka Folder Google Drive</span>
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          )}
+        </div>
+      )}
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        <div
+          className={`border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+        >
+          <p className="text-xs text-slate-500 dark:text-slate-400">Total Siswa Terpantau</p>
+          <p className="mt-1.5 font-mono text-2xl font-bold text-slate-900 tabular-nums dark:text-white">
+            {summary.totalStudents}
+          </p>
+        </div>
+        <div
+          className={`border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+        >
+          <p className="text-xs text-slate-500 dark:text-slate-400">Status Hadir Terakhir</p>
+          <p className="mt-1.5 font-mono text-2xl font-bold text-emerald-700 tabular-nums dark:text-emerald-400">
+            {summary.hadirCount}
+          </p>
+        </div>
+        <div
+          className={`border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+        >
+          <p className="text-xs text-slate-500 dark:text-slate-400">Izin / Sakit / Belum</p>
+          <p className="mt-1.5 font-mono text-2xl font-bold text-amber-700 tabular-nums dark:text-amber-400">
+            {summary.izinSakitCount + summary.belumCount}
+          </p>
+        </div>
+        <div
+          className={`border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+        >
+          <p className="text-xs text-slate-500 dark:text-slate-400">Rata-rata Kehadiran</p>
+          <p className={`mt-1.5 font-mono text-2xl font-bold tabular-nums ${tokens.primaryText}`}>
+            {summary.averagePercentage}%
+          </p>
+        </div>
+      </div>
+
+      {/* Filters */}
+      <div
+        className={`flex flex-wrap items-center justify-between gap-3 border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+      >
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Cari nama siswa, NIS, atau kelas..."
+            className="min-h-[40px] w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+          />
+        </div>
+        <div className="flex items-center gap-2">
+          <Users className="h-4 w-4 text-slate-500" />
+          <select
+            value={selectedClass}
+            onChange={(e) => setSelectedClass(e.target.value)}
+            className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+          >
+            <option value="Semua">Semua Kelas</option>
+            {classes.map((cls) => (
+              <option key={cls} value={cls}>
+                {cls}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* Monitoring Roster Table */}
+      <div
+        className={`overflow-hidden border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+      >
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+                <th className="px-4 py-3 font-semibold">Siswa</th>
+                <th className="px-4 py-3 font-semibold">Kelas</th>
+                <th className="px-4 py-3 font-semibold">Status Presensi</th>
+                <th className="px-4 py-3 font-semibold">Waktu & Jarak</th>
+                <th className="px-4 py-3 font-semibold">Persentase Kehadiran</th>
+                {isStaff && <th className="px-4 py-3 font-semibold">Bukti Selfie</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {filtered.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={isStaff ? 6 : 5}
+                    className="px-4 py-8 text-center text-sm text-slate-500 dark:text-slate-400"
+                  >
+                    Tidak ada data siswa yang sesuai filter pencarian.
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((item) => (
+                  <tr key={item.studentId} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
+                    <td className="px-4 py-3.5">
+                      <div className="flex items-center gap-3">
+                        <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-slate-800">
+                          <SafeImage
+                            src={item.photoUrl}
+                            alt={item.name}
+                            className="h-full w-full object-cover"
+                            fallbackTitle={item.name}
+                          />
+                        </div>
+                        <div>
+                          <p className="font-semibold text-slate-900 dark:text-white">{item.name}</p>
+                          <p className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                            NIS {item.nis}
+                          </p>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+                      {item.className}
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <span
+                        className={`text-xs font-bold ${
+                          item.latestStatus === 'Hadir'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : item.latestStatus === 'Izin'
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : item.latestStatus === 'Sakit'
+                                ? 'text-blue-700 dark:text-blue-400'
+                                : 'text-red-600 dark:text-red-400'
+                        }`}
+                      >
+                        {item.latestStatus}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3.5 text-xs text-slate-600 dark:text-slate-300">
+                      {item.latestDate ? (
+                        <div>
+                          <p className="font-mono tabular-nums">
+                            {formatIndonesianDate(item.latestDate)} · {item.latestTime} WIB
+                          </p>
+                          {item.distanceMeters !== undefined && (
+                            <p className="text-[11px] text-slate-500">
+                              Radius {item.distanceMeters} m dari kampus
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">Belum tercatat hari ini</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="w-40 space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-mono font-bold text-slate-900 tabular-nums dark:text-white">
+                            {item.attendancePercentage}%
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            {item.presentCount}H · {item.excusedCount}I/S
+                          </span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                          <div
+                            className={`h-full transition-all ${
+                              item.attendancePercentage >= 80
+                                ? 'bg-emerald-600'
+                                : item.attendancePercentage >= 60
+                                  ? 'bg-amber-500'
+                                  : 'bg-red-500'
+                            }`}
+                            style={{ width: `${item.attendancePercentage}%` }}
+                          />
+                        </div>
+                      </div>
+                    </td>
+                    {isStaff && (
+                      <td className="px-4 py-3.5 text-xs">
+                        {item.selfieUrl ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewSelfie({
+                                name: item.name,
+                                url: item.selfieUrl!,
+                                time: `${item.latestDate} ${item.latestTime} WIB`,
+                              })
+                            }
+                            className={`inline-flex items-center gap-1 font-semibold hover:underline ${tokens.primaryText}`}
+                          >
+                            <Camera className="h-3.5 w-3.5" />
+                            <span>Lihat Selfie</span>
+                          </button>
+                        ) : (
+                          <span className="text-slate-400">-</span>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Selfie Preview Modal */}
+      {previewSelfie && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4">
+          <div
+            className={`w-full max-w-md border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
+              <div>
+                <p className="text-sm font-bold text-slate-900 dark:text-white">
+                  Foto Selfie Presensi · {previewSelfie.name}
+                </p>
+                <p className="font-mono text-xs text-slate-500">{previewSelfie.time}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewSelfie(null)}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-4 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 dark:border-slate-800">
+              <img
+                src={previewSelfie.url}
+                alt={`Selfie ${previewSelfie.name}`}
+                className="max-h-96 w-full object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Modal for Google Drive Sync */}
+      {showDriveConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4">
+          <div
+            className={`w-full max-w-md border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+          >
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              Konfirmasi Simpan Rekap ke Google Drive
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              Anda akan membuat folder <strong>Rekap MAS Uswatun Hasanah</strong> pada akun Google{' '}
+              <strong>{googleEmail || 'terhubung'}</strong> dan mengunggah seluruh foto selfie presensi, file CSV monitoring kehadiran ({rows.length} siswa), data master siswa/guru, serta arsip JSON lengkap.
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={syncingDrive}
+                onClick={() => setShowDriveConfirm(false)}
+                className="min-h-[38px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={syncingDrive}
+                onClick={handleConfirmSyncDrive}
+                className={`min-h-[38px] rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-60 ${tokens.primaryBtn}`}
+              >
+                {syncingDrive ? 'Mengunggah ke Drive...' : 'Konfirmasi & Unggah'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+

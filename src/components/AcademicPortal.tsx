@@ -1,17 +1,24 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Award,
   Bell,
   BookOpen,
   Building2,
+  Calendar,
   CalendarClock,
+  Camera,
   Check,
   CheckCircle2,
   ClipboardCheck,
+  CloudUpload,
+  Compass,
   Download,
+  Edit3,
   ExternalLink,
   Eye,
   EyeOff,
+  GraduationCap,
   HeartHandshake,
   Home,
   LayoutDashboard,
@@ -21,18 +28,33 @@ import {
   MessageSquareQuote,
   Palette,
   Plus,
+  Printer,
   Radio,
+  RefreshCw,
   RotateCcw,
   Search,
   Send,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   Upload,
   UserCheck,
+  Users,
+  X,
   XCircle,
 } from 'lucide-react';
 import { apiRequest, formatIndonesianDate, formatTimeAgo } from '../lib/api.ts';
+import {
+  GoogleSignInButton,
+  getCurrentGoogleUser,
+  getGoogleAccessToken,
+  googleSignIn,
+  initGoogleAuth,
+  syncSchoolRecapToDrive,
+  uploadSelfieToDrive,
+  type FullRecapPayload,
+} from '../lib/googleDrive.ts';
 import {
   ASSESSMENT_PORTAL_URL,
   SCHOOL_LOGO_PATH,
@@ -42,20 +64,30 @@ import {
   isSafeHttpUrl,
 } from '../lib/theme.ts';
 import type {
+  ActivityScheduleItem,
   AssessmentDetail,
   AssessmentSubmissionResult,
   AssessmentSummary,
   AttendanceRecord,
   AuthUser,
+  BkDiagnosticQuestion,
+  BkDiagnosticSubmission,
+  BkMenteeRecord,
+  BkPersonalityQuestion,
+  BkPersonalitySubmission,
   CounselingRequest,
   DashboardPayload,
+  ExtracurricularItem,
   GradeRecord,
   LibraryBook,
   LibraryLoan,
   NewsItem,
+  PersonalityDimension,
   PpdbApplicant,
   RealtimeNotification,
   SiteAppearanceSettings,
+  StudentDirectoryRecord,
+  TeacherDirectoryRecord,
 } from '../types/school.ts';
 import type { PortalTab } from './PublicPages.tsx';
 
@@ -559,6 +591,16 @@ export function PortalAuthGate({
   );
 }
 
+export type AdminSubTab =
+  | 'tema'
+  | 'beranda'
+  | 'profil'
+  | 'testimoni'
+  | 'menu'
+  | 'siswa_guru'
+  | 'ekskul'
+  | 'data';
+
 export function AcademicPortal({
   activeTab,
   onSelectTab,
@@ -571,6 +613,7 @@ export function AcademicPortal({
   onContentChanged,
   onLogout,
   onMarkAllRead,
+  initialAdminSubTab,
 }: {
   activeTab: PortalTab;
   onSelectTab: (tab: PortalTab) => void;
@@ -583,6 +626,7 @@ export function AcademicPortal({
   onContentChanged?: () => void;
   onLogout: () => void;
   onMarkAllRead: () => void;
+  initialAdminSubTab?: AdminSubTab;
 }) {
   const unreadCount = notifications.filter((n) => !n.read).length;
   const tokens = getThemeTokens(appearance.themeId);
@@ -671,13 +715,40 @@ export function AcademicPortal({
     setAssessments(data.items);
   }, [token]);
 
+  const loadBkData = useCallback(async () => {
+    await Promise.all([
+      loadCounseling(),
+      apiRequest<{ questions: BkDiagnosticQuestion[]; submissions: BkDiagnosticSubmission[] }>(
+        '/api/bk/diagnostics',
+        { token }
+      )
+        .then((res) => {
+          setBkDiagQuestions(res.questions);
+          setBkDiagSubmissions(res.submissions);
+        })
+        .catch(() => {}),
+      apiRequest<{ questions: BkPersonalityQuestion[]; submissions: BkPersonalitySubmission[] }>(
+        '/api/bk/personality',
+        { token }
+      )
+        .then((res) => {
+          setBkPersQuestions(res.questions);
+          setBkPersSubmissions(res.submissions);
+        })
+        .catch(() => {}),
+      apiRequest<{ items: BkMenteeRecord[] }>('/api/bk/mentees', { token })
+        .then((res) => setBkMentees(res.items))
+        .catch(() => {}),
+    ]);
+  }, [loadCounseling, token]);
+
   useEffect(() => {
     setFeedback(null);
     if (activeTab === 'dashboard') void loadDashboard();
     if (activeTab === 'presensi') void loadAttendance();
     if (activeTab === 'nilai') void loadGrades();
     if (activeTab === 'perpustakaan') void loadLibrary();
-    if (activeTab === 'bk') void loadCounseling();
+    if (activeTab === 'bk') void loadBkData();
     if (activeTab === 'assessment') void loadAssessments();
   }, [
     activeTab,
@@ -685,18 +756,22 @@ export function AcademicPortal({
     loadAttendance,
     loadGrades,
     loadLibrary,
-    loadCounseling,
+    loadBkData,
     loadAssessments,
   ]);
 
   // --- Admin Master Control State ---
   const [draftAppearance, setDraftAppearance] = useState<SiteAppearanceSettings>(appearance);
   const [savingAppearance, setSavingAppearance] = useState(false);
-  const [adminSubTab, setAdminSubTab] = useState<
-    'tema' | 'beranda' | 'profil' | 'testimoni' | 'menu' | 'data'
-  >('tema');
+  const [adminSubTab, setAdminSubTab] = useState<AdminSubTab>(initialAdminSubTab || 'tema');
 
-  // Admin Operations State (PPDB, News, Books)
+  useEffect(() => {
+    if (initialAdminSubTab) {
+      setAdminSubTab(initialAdminSubTab);
+    }
+  }, [initialAdminSubTab]);
+
+  // Admin Operations State (PPDB, News, Books, Students, Teachers, Schedules, Extracurriculars)
   const [adminPpdbList, setAdminPpdbList] = useState<PpdbApplicant[]>([]);
   const [adminNewsList, setAdminNewsList] = useState<NewsItem[]>([]);
   const [newNewsTitle, setNewNewsTitle] = useState('');
@@ -708,18 +783,93 @@ export function AcademicPortal({
   const [newBookCopies, setNewBookCopies] = useState('5');
   const [assessmentViewMode, setAssessmentViewMode] = useState<'integrated' | 'internal'>('integrated');
 
+  // Admin Students CRUD State
+  const [adminStudents, setAdminStudents] = useState<StudentDirectoryRecord[]>([]);
+  const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
+  const [stuName, setStuName] = useState('');
+  const [stuEmail, setStuEmail] = useState('');
+  const [stuNis, setStuNis] = useState('');
+  const [stuClass, setStuClass] = useState('X MIPA 1');
+  const [stuDob, setStuDob] = useState('2009-05-15');
+  const [stuPassword, setStuPassword] = useState('');
+  const [stuPhotoUrl, setStuPhotoUrl] = useState('/src/assets/images/avatar_principal_portrait_1796032732611.jpg');
+
+  // Admin Teachers CRUD State
+  const [adminTeachers, setAdminTeachers] = useState<TeacherDirectoryRecord[]>([]);
+  const [editingTeacherId, setEditingTeacherId] = useState<string | null>(null);
+  const [tchName, setTchName] = useState('');
+  const [tchEmail, setTchEmail] = useState('');
+  const [tchNip, setTchNip] = useState('');
+  const [tchSubject, setTchSubject] = useState('');
+  const [tchIsBk, setTchIsBk] = useState(false);
+  const [tchPassword, setTchPassword] = useState('');
+  const [tchPhotoUrl, setTchPhotoUrl] = useState('/src/assets/images/avatar_principal_portrait_1796032732611.jpg');
+
+  // Admin Schedules CRUD State
+  const [adminSchedules, setAdminSchedules] = useState<ActivityScheduleItem[]>([]);
+  const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
+  const [schTitle, setSchTitle] = useState('');
+  const [schCategory, setSchCategory] = useState<ActivityScheduleItem['category']>('Pembelajaran');
+  const [schDayOrDate, setSchDayOrDate] = useState('Senin');
+  const [schTimeRange, setSchTimeRange] = useState('07:30 – 09:00 WIB');
+  const [schRoom, setSchRoom] = useState('Ruang Kelas');
+  const [schPicName, setSchPicName] = useState('');
+  const [schTargetClass, setSchTargetClass] = useState('Semua Kelas');
+
+  // Admin Extracurriculars CRUD State
+  const [adminEkskulList, setAdminEkskulList] = useState<ExtracurricularItem[]>([]);
+  const [editingEkskulId, setEditingEkskulId] = useState<string | null>(null);
+  const [ekskulName, setEkskulName] = useState('');
+  const [ekskulCategory, setEkskulCategory] = useState<ExtracurricularItem['category']>('Keagamaan');
+  const [ekskulCoach, setEkskulCoach] = useState('');
+  const [ekskulSchedule, setEkskulSchedule] = useState('Sabtu · 14:00 – 16:00 WIB');
+  const [ekskulLocation, setEkskulLocation] = useState('Aula MAS Uswatun Hasanah');
+  const [ekskulDesc, setEkskulDesc] = useState('');
+  const [ekskulImage, setEkskulImage] = useState('/src/assets/images/news_school_library_1796032731939.jpg');
+
+  // Google Drive Auth & Confirmation State (Shared across Presensi & Admin Data)
+  const [googleConnected, setGoogleConnected] = useState(Boolean(getGoogleAccessToken()));
+  const [googleEmail, setGoogleEmail] = useState<string | null>(
+    getCurrentGoogleUser()?.email || null
+  );
+  const [driveSyncing, setDriveSyncing] = useState(false);
+  const [pendingSelfieDriveRecord, setPendingSelfieDriveRecord] = useState<AttendanceRecord | null>(null);
+  const [showFullDriveConfirm, setShowFullDriveConfirm] = useState(false);
+  const [driveFolderUrl, setDriveFolderUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unsubscribe = initGoogleAuth(
+      (user) => {
+        setGoogleEmail(user.email);
+        setGoogleConnected(true);
+      },
+      () => {
+        setGoogleConnected(false);
+      }
+    );
+    return unsubscribe;
+  }, []);
+
   const loadAdminOperations = useCallback(async () => {
     if (authUser.role !== 'admin') return;
     try {
-      const [ppdbRes, newsRes, libRes] = await Promise.all([
+      const [ppdbRes, newsRes, libRes, stuRes, tchRes, schRes, ekskulRes] = await Promise.all([
         apiRequest<{ applicants: PpdbApplicant[] }>('/api/ppdb/all', { token }),
         apiRequest<{ items: NewsItem[] }>('/api/news'),
         apiRequest<{ books: LibraryBook[]; loans: LibraryLoan[] }>('/api/library', { token }),
+        apiRequest<{ items: StudentDirectoryRecord[] }>('/api/admin/students', { token }),
+        apiRequest<{ items: TeacherDirectoryRecord[] }>('/api/admin/teachers', { token }),
+        apiRequest<{ items: ActivityScheduleItem[] }>('/api/schedules'),
+        apiRequest<{ items: ExtracurricularItem[] }>('/api/extracurriculars'),
       ]);
       setAdminPpdbList(ppdbRes.applicants);
       setAdminNewsList(newsRes.items);
       setBooks(libRes.books);
       setLoans(libRes.loans);
+      setAdminStudents(stuRes.items);
+      setAdminTeachers(tchRes.items);
+      setAdminSchedules(schRes.items);
+      setAdminEkskulList(ekskulRes.items);
     } catch {
       // ignore
     }
@@ -853,50 +1003,409 @@ export function AcademicPortal({
     }
   };
 
-  // --- Module 2: Presensi Digital State ---
+  // --- Admin Students, Teachers, Schedules, Extracurriculars, & Drive Handlers ---
+  const handleAdminSaveStudent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    try {
+      const payload = {
+        name: stuName,
+        email: stuEmail,
+        nis: stuNis,
+        className: stuClass,
+        dateOfBirth: stuDob,
+        photoUrl: stuPhotoUrl,
+        ...(stuPassword.trim() ? { password: stuPassword } : {}),
+      };
+      if (editingStudentId) {
+        await apiRequest(`/api/admin/students/${editingStudentId}`, {
+          method: 'PUT',
+          token,
+          body: payload,
+        });
+        setFeedback({ type: 'ok', text: 'Data siswa berhasil diperbarui.' });
+      } else {
+        await apiRequest('/api/admin/students', {
+          method: 'POST',
+          token,
+          body: { ...payload, password: stuPassword },
+        });
+        setFeedback({ type: 'ok', text: 'Siswa baru berhasil ditambahkan dan dapat langsung login ke aplikasi.' });
+      }
+      setEditingStudentId(null);
+      setStuName('');
+      setStuEmail('');
+      setStuNis('');
+      setStuPassword('');
+      await loadAdminOperations();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan data siswa.' });
+    }
+  };
+
+  const handleAdminDeleteStudent = async (id: string) => {
+    try {
+      await apiRequest(`/api/admin/students/${id}`, { method: 'DELETE', token });
+      await loadAdminOperations();
+      setFeedback({ type: 'ok', text: 'Data siswa berhasil dihapus.' });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menghapus siswa.' });
+    }
+  };
+
+  const handleAdminSaveTeacher = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    try {
+      const payload = {
+        name: tchName,
+        email: tchEmail,
+        nip: tchNip,
+        subject: tchSubject,
+        isBkCounselor: tchIsBk,
+        photoUrl: tchPhotoUrl,
+        ...(tchPassword.trim() ? { password: tchPassword } : {}),
+      };
+      if (editingTeacherId) {
+        await apiRequest(`/api/admin/teachers/${editingTeacherId}`, {
+          method: 'PUT',
+          token,
+          body: payload,
+        });
+        setFeedback({ type: 'ok', text: 'Data guru berhasil diperbarui.' });
+      } else {
+        await apiRequest('/api/admin/teachers', {
+          method: 'POST',
+          token,
+          body: { ...payload, password: tchPassword },
+        });
+        setFeedback({ type: 'ok', text: 'Guru baru berhasil ditambahkan dan dapat login ke portal.' });
+      }
+      setEditingTeacherId(null);
+      setTchName('');
+      setTchEmail('');
+      setTchNip('');
+      setTchSubject('');
+      setTchIsBk(false);
+      setTchPassword('');
+      await loadAdminOperations();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan data guru.' });
+    }
+  };
+
+  const handleAdminDeleteTeacher = async (id: string) => {
+    try {
+      await apiRequest(`/api/admin/teachers/${id}`, { method: 'DELETE', token });
+      await loadAdminOperations();
+      setFeedback({ type: 'ok', text: 'Data guru berhasil dihapus.' });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menghapus guru.' });
+    }
+  };
+
+  const handleAdminSaveSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    try {
+      const payload = {
+        title: schTitle,
+        category: schCategory,
+        dayOrDate: schDayOrDate,
+        timeRange: schTimeRange,
+        room: schRoom,
+        picName: schPicName,
+        targetClass: schTargetClass,
+      };
+      if (editingScheduleId) {
+        await apiRequest(`/api/schedules/${editingScheduleId}`, {
+          method: 'PUT',
+          token,
+          body: payload,
+        });
+        setFeedback({ type: 'ok', text: 'Jadwal kegiatan berhasil diperbarui.' });
+      } else {
+        await apiRequest('/api/schedules', { method: 'POST', token, body: payload });
+        setFeedback({ type: 'ok', text: 'Jadwal kegiatan baru berhasil ditambahkan & disiarkan.' });
+      }
+      setEditingScheduleId(null);
+      setSchTitle('');
+      setSchPicName('');
+      await loadAdminOperations();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan jadwal.' });
+    }
+  };
+
+  const handleAdminDeleteSchedule = async (id: string) => {
+    try {
+      await apiRequest(`/api/schedules/${id}`, { method: 'DELETE', token });
+      await loadAdminOperations();
+      setFeedback({ type: 'ok', text: 'Jadwal kegiatan dihapus.' });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menghapus jadwal.' });
+    }
+  };
+
+  const handleAdminSaveEkskul = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    try {
+      const payload = {
+        name: ekskulName,
+        category: ekskulCategory,
+        coach: ekskulCoach,
+        schedule: ekskulSchedule,
+        location: ekskulLocation,
+        description: ekskulDesc,
+        imageUrl: ekskulImage,
+      };
+      if (editingEkskulId) {
+        await apiRequest(`/api/extracurriculars/${editingEkskulId}`, {
+          method: 'PUT',
+          token,
+          body: payload,
+        });
+        setFeedback({ type: 'ok', text: 'Informasi ekstrakurikuler berhasil diperbarui.' });
+      } else {
+        await apiRequest('/api/extracurriculars', { method: 'POST', token, body: payload });
+        setFeedback({ type: 'ok', text: 'Ekstrakurikuler baru berhasil ditambahkan.' });
+      }
+      setEditingEkskulId(null);
+      setEkskulName('');
+      setEkskulCoach('');
+      setEkskulDesc('');
+      await loadAdminOperations();
+      onContentChanged?.();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan ekstrakurikuler.' });
+    }
+  };
+
+  const handleAdminDeleteEkskul = async (id: string) => {
+    try {
+      await apiRequest(`/api/extracurriculars/${id}`, { method: 'DELETE', token });
+      await loadAdminOperations();
+      onContentChanged?.();
+      setFeedback({ type: 'ok', text: 'Ekstrakurikuler berhasil dihapus.' });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menghapus ekstrakurikuler.' });
+    }
+  };
+
+  const handleConnectGoogleDrive = async () => {
+    setFeedback(null);
+    try {
+      const res = await googleSignIn();
+      setGoogleConnected(true);
+      setGoogleEmail(res.user.email);
+      setFeedback({ type: 'ok', text: `Akun Google (${res.user.email}) terhubung untuk simpan ke Google Drive.` });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menghubungkan akun Google.' });
+    }
+  };
+
+  const handleConfirmUploadSingleSelfie = async () => {
+    if (!pendingSelfieDriveRecord) return;
+    const accessToken = getGoogleAccessToken();
+    if (!accessToken) {
+      setPendingSelfieDriveRecord(null);
+      setFeedback({ type: 'err', text: 'Silakan hubungkan akun Google terlebih dahulu.' });
+      return;
+    }
+    setDriveSyncing(true);
+    try {
+      const uploaded = await uploadSelfieToDrive(accessToken, pendingSelfieDriveRecord);
+      await apiRequest(`/api/attendance/${pendingSelfieDriveRecord.id}/drive`, {
+        method: 'PATCH',
+        token,
+        body: { driveFileId: uploaded.id, driveWebViewLink: uploaded.webViewLink },
+      });
+      setPendingSelfieDriveRecord(null);
+      await loadAttendance();
+      setFeedback({ type: 'ok', text: 'Foto selfie presensi berhasil disimpan ke Google Drive.' });
+    } catch (err) {
+      setPendingSelfieDriveRecord(null);
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal mengunggah foto ke Drive.' });
+    } finally {
+      setDriveSyncing(false);
+    }
+  };
+
+  const handleConfirmFullDriveBackup = async () => {
+    const accessToken = getGoogleAccessToken();
+    if (!accessToken) {
+      setShowFullDriveConfirm(false);
+      setFeedback({ type: 'err', text: 'Silakan hubungkan akun Google terlebih dahulu.' });
+      return;
+    }
+    setDriveSyncing(true);
+    try {
+      const recap = await apiRequest<FullRecapPayload>('/api/recap/full', { token });
+      const res = await syncSchoolRecapToDrive(accessToken, recap);
+      setShowFullDriveConfirm(false);
+      setDriveFolderUrl(res.folderUrl);
+      setFeedback({
+        type: 'ok',
+        text: `Rekap sekolah (${res.uploadedFiles.length} berkas + ${res.selfieCount} foto selfie) tersimpan di Google Drive.`,
+      });
+    } catch (err) {
+      setShowFullDriveConfirm(false);
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal mencadangkan ke Google Drive.' });
+    } finally {
+      setDriveSyncing(false);
+    }
+  };
+
+  // --- Module 2: Presensi Digital State (GPS <= 50m + Wajib Selfie) ---
   const [attStatus, setAttStatus] = useState<'Hadir' | 'Izin' | 'Sakit'>('Hadir');
-  const [attMethod, setAttMethod] = useState<'GPS Kampus' | 'Kode Kelas'>('Kode Kelas');
-  const [classCode, setClassCode] = useState('USWAH-2026');
   const [attNote, setAttNote] = useState('');
   const [attLoading, setAttLoading] = useState(false);
+  const [gpsCoords, setGpsCoords] = useState<{ lat: number; lng: number; accuracy?: number } | null>(null);
+  const [gpsFetching, setGpsFetching] = useState(false);
+
+  const [cameraActive, setCameraActive] = useState(false);
+  const [selfieDataUrl, setSelfieDataUrl] = useState('');
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+
+  const stopCameraStream = useCallback(() => {
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    setCameraActive(false);
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'presensi') {
+      stopCameraStream();
+    }
+    return () => stopCameraStream();
+  }, [activeTab, stopCameraStream]);
+
+  const startSelfieCamera = async () => {
+    setFeedback(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setFeedback({
+        type: 'err',
+        text: 'Kamera langsung tidak tersedia di peramban ini. Gunakan tombol "Ambil / Pilih Foto Kamera" di bawah.',
+      });
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false,
+      });
+      mediaStreamRef.current = stream;
+      setCameraActive(true);
+      setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          void videoRef.current.play().catch(() => {});
+        }
+      }, 60);
+    } catch {
+      setFeedback({
+        type: 'err',
+        text: 'Izin kamera ditolak atau sedang dipakai aplikasi lain. Anda dapat memakai tombol "Ambil / Pilih Foto Kamera".',
+      });
+    }
+  };
+
+  const captureSelfiePhoto = () => {
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (!video || !canvas) return;
+    const width = video.videoWidth || 640;
+    const height = video.videoHeight || 480;
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, width, height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    setSelfieDataUrl(dataUrl);
+    stopCameraStream();
+  };
+
+  const handleSelfieFileFallback = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 2.5 * 1024 * 1024) {
+      setFeedback({ type: 'err', text: 'Ukuran foto selfie maksimal 2,5 MB.' });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setSelfieDataUrl(reader.result);
+        stopCameraStream();
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const fetchGpsLocation = async (): Promise<{ lat: number; lng: number }> => {
+    if (!navigator.geolocation) {
+      throw new Error('Perangkat ini tidak mendukung GPS browser untuk verifikasi radius 50 meter.');
+    }
+    setGpsFetching(true);
+    try {
+      const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+          enableHighAccuracy: true,
+          timeout: 10000,
+          maximumAge: 0,
+        });
+      });
+      const coords = {
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        accuracy: Math.round(pos.coords.accuracy),
+      };
+      setGpsCoords(coords);
+      return { lat: coords.lat, lng: coords.lng };
+    } finally {
+      setGpsFetching(false);
+    }
+  };
 
   const handleCheckIn = async (e: React.FormEvent) => {
     e.preventDefault();
     setAttLoading(true);
     setFeedback(null);
     try {
-      let lat: number | undefined;
-      let lng: number | undefined;
-
-      if (attMethod === 'GPS Kampus') {
-        if (!navigator.geolocation) {
-          throw new Error('Perangkat tidak mendukung GPS browser. Gunakan metode Kode Kelas.');
-        }
-        const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
-          navigator.geolocation.getCurrentPosition(resolve, reject, {
-            enableHighAccuracy: true,
-            timeout: 8000,
-          });
-        });
-        lat = pos.coords.latitude;
-        lng = pos.coords.longitude;
+      if (!selfieDataUrl) {
+        throw new Error('Foto selfie wajib diambil sebelum mengirim presensi.');
       }
-
-      await apiRequest('/api/attendance/checkin', {
+      const coords = gpsCoords || (await fetchGpsLocation());
+      const res = await apiRequest<{ record: AttendanceRecord }>('/api/attendance/checkin', {
         method: 'POST',
         token,
-        body: { status: attStatus, method: attMethod, classCode, note: attNote, lat, lng },
+        body: {
+          status: attStatus,
+          note: attNote,
+          lat: coords.lat,
+          lng: coords.lng,
+          selfieDataUrl,
+        },
       });
       setAttNote('');
-      setFeedback({ type: 'ok', text: `Presensi ${attStatus} berhasil dicatat dan disinkronkan.` });
+      setSelfieDataUrl('');
+      setFeedback({
+        type: 'ok',
+        text: `Presensi ${res.record.status} tercatat (jarak ${res.record.distanceMeters ?? 0} m dari kampus) & foto selfie tersimpan.`,
+      });
       await loadAttendance();
+      onContentChanged?.();
     } catch (err) {
       setFeedback({
         type: 'err',
-        text:
-          err instanceof Error
-            ? err.message
-            : 'Gagal mencatat presensi. Coba metode Kode Kelas (USWAH-2026).',
+        text: err instanceof Error ? err.message : 'Gagal mencatat presensi digital.',
       });
     } finally {
       setAttLoading(false);
@@ -904,11 +1413,11 @@ export function AcademicPortal({
   };
 
   const exportAttendanceCsv = () => {
-    const header = 'Tanggal,Waktu,Nama,Kelas,Status,Metode,Catatan\n';
+    const header = 'Tanggal,Waktu,Nama,Kelas,Status,Metode,JarakMeter,Catatan\n';
     const rows = attendance
       .map(
         (r) =>
-          `"${r.date}","${r.time}","${r.studentName}","${r.className}","${r.status}","${r.method}","${r.note || ''}"`
+          `"${r.date}","${r.time}","${r.studentName}","${r.className}","${r.status}","${r.method}","${r.distanceMeters ?? ''}","${r.note || ''}"`
       )
       .join('\n');
     const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
@@ -994,7 +1503,8 @@ export function AcademicPortal({
     }
   };
 
-  // --- Module 5: Bimbingan Konseling State ---
+  // --- Module 5: Bimbingan Konseling State (Konseling + Diagnostik + Kepribadian + Siswa Didik) ---
+  const [bkSubTab, setBkSubTab] = useState<'konseling' | 'diagnostik' | 'kepribadian'>('konseling');
   const [counselorName, setCounselorName] = useState('Ayu Lestari, M.Pd. (Konselor Karir, PTN & PTKIN)');
   const [bkCategory, setBkCategory] = useState<CounselingRequest['category']>('Karir & PTN');
   const [bkDate, setBkDate] = useState('2026-12-05');
@@ -1002,6 +1512,47 @@ export function AcademicPortal({
   const [bkTopic, setBkTopic] = useState('');
   const [bkConfidential, setBkConfidential] = useState(true);
   const [bkSaving, setBkSaving] = useState(false);
+
+  // BK Diagnostik
+  const [bkDiagQuestions, setBkDiagQuestions] = useState<BkDiagnosticQuestion[]>([]);
+  const [bkDiagSubmissions, setBkDiagSubmissions] = useState<BkDiagnosticSubmission[]>([]);
+  const [diagAnswers, setDiagAnswers] = useState<Record<string, number>>({});
+  const [activeDiagResult, setActiveDiagResult] = useState<BkDiagnosticSubmission | null>(null);
+  const [editingDiagId, setEditingDiagId] = useState<string | null>(null);
+  const [diagQPrompt, setDiagQPrompt] = useState('');
+  const [diagQCategory, setDiagQCategory] =
+    useState<BkDiagnosticQuestion['category']>('Kesiapan Belajar');
+  const [diagOptLabels, setDiagOptLabels] = useState<[string, string, string, string]>([
+    'Selalu / Sangat Baik',
+    'Sering / Baik',
+    'Kadang-kadang / Cukup',
+    'Jarang / Perlu Bimbingan',
+  ]);
+
+  // BK Tes Kepribadian
+  const [bkPersQuestions, setBkPersQuestions] = useState<BkPersonalityQuestion[]>([]);
+  const [bkPersSubmissions, setBkPersSubmissions] = useState<BkPersonalitySubmission[]>([]);
+  const [persAnswers, setPersAnswers] = useState<Record<string, number>>({});
+  const [activePersResult, setActivePersResult] = useState<BkPersonalitySubmission | null>(null);
+  const [editingPersId, setEditingPersId] = useState<string | null>(null);
+  const [persQPrompt, setPersQPrompt] = useState('');
+  const [persOptLabels, setPersOptLabels] = useState<[string, string, string, string]>([
+    'Menganalisis pola dan data secara sistematis',
+    'Merancang ide visual atau konsep baru yang unik',
+    'Berdiskusi dan membantu koordinasi antar teman',
+    'Langsung mencoba praktik nyata di lapangan',
+  ]);
+
+  // BK Daftar Siswa Didik (Mentees)
+  const [bkMentees, setBkMentees] = useState<BkMenteeRecord[]>([]);
+  const [editingMenteeId, setEditingMenteeId] = useState<string | null>(null);
+  const [menteeName, setMenteeName] = useState('');
+  const [menteeNis, setMenteeNis] = useState('');
+  const [menteeClass, setMenteeClass] = useState('XI IPA 1');
+  const [menteeHomeroom, setMenteeHomeroom] = useState('');
+  const [menteeFocus, setMenteeFocus] = useState('');
+  const [menteeNote, setMenteeNote] = useState('');
+  const [menteeStatus, setMenteeStatus] = useState<BkMenteeRecord['status']>('Pemantauan Rutin');
 
   const handleBookCounseling = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1040,6 +1591,169 @@ export function AcademicPortal({
       await loadCounseling();
     } catch {
       // ignore
+    }
+  };
+
+  const handleSubmitBkDiagnostic = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    try {
+      const res = await apiRequest<{ submission: BkDiagnosticSubmission }>('/api/bk/diagnostics/submit', {
+        method: 'POST',
+        token,
+        body: { answers: diagAnswers },
+      });
+      setActiveDiagResult(res.submission);
+      setFeedback({ type: 'ok', text: `Asesmen Diagnostik BK selesai (${res.submission.percentage}%).` });
+      await loadBkData();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal mengirim asesmen diagnostik.' });
+    }
+  };
+
+  const handleSaveDiagQuestion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    try {
+      const options = diagOptLabels
+        .map((label, idx) => ({ label: label.trim(), score: 4 - idx }))
+        .filter((o) => o.label.length > 0);
+      if (editingDiagId) {
+        await apiRequest(`/api/bk/diagnostics/questions/${editingDiagId}`, {
+          method: 'PUT',
+          token,
+          body: { category: diagQCategory, prompt: diagQPrompt, options },
+        });
+        setFeedback({ type: 'ok', text: 'Pertanyaan diagnostik BK diperbarui.' });
+      } else {
+        await apiRequest('/api/bk/diagnostics/questions', {
+          method: 'POST',
+          token,
+          body: { category: diagQCategory, prompt: diagQPrompt, options },
+        });
+        setFeedback({ type: 'ok', text: 'Pertanyaan diagnostik BK baru ditambahkan.' });
+      }
+      setEditingDiagId(null);
+      setDiagQPrompt('');
+      await loadBkData();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan pertanyaan diagnostik.' });
+    }
+  };
+
+  const handleDeleteDiagQuestion = async (id: string) => {
+    try {
+      await apiRequest(`/api/bk/diagnostics/questions/${id}`, { method: 'DELETE', token });
+      await loadBkData();
+      setFeedback({ type: 'ok', text: 'Pertanyaan diagnostik dihapus.' });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menghapus pertanyaan.' });
+    }
+  };
+
+  const handleSubmitBkPersonality = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    try {
+      const res = await apiRequest<{ submission: BkPersonalitySubmission }>('/api/bk/personality/submit', {
+        method: 'POST',
+        token,
+        body: { answers: persAnswers },
+      });
+      setActivePersResult(res.submission);
+      setFeedback({
+        type: 'ok',
+        text: `Tes Kepribadian selesai! Tipe dominan Anda: ${res.submission.dominantType}.`,
+      });
+      await loadBkData();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal memproses tes kepribadian.' });
+    }
+  };
+
+  const handleSavePersQuestion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    const dims: PersonalityDimension[] = ['Analitis', 'Kreatif', 'Sosial', 'Praktis'];
+    try {
+      const options = persOptLabels
+        .map((label, idx) => ({ label: label.trim(), dimension: dims[idx], weight: 4 }))
+        .filter((o) => o.label.length > 0);
+      if (editingPersId) {
+        await apiRequest(`/api/bk/personality/questions/${editingPersId}`, {
+          method: 'PUT',
+          token,
+          body: { prompt: persQPrompt, options },
+        });
+        setFeedback({ type: 'ok', text: 'Pertanyaan tes kepribadian diperbarui.' });
+      } else {
+        await apiRequest('/api/bk/personality/questions', {
+          method: 'POST',
+          token,
+          body: { prompt: persQPrompt, options },
+        });
+        setFeedback({ type: 'ok', text: 'Pertanyaan tes kepribadian ditambahkan.' });
+      }
+      setEditingPersId(null);
+      setPersQPrompt('');
+      await loadBkData();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan pertanyaan kepribadian.' });
+    }
+  };
+
+  const handleDeletePersQuestion = async (id: string) => {
+    try {
+      await apiRequest(`/api/bk/personality/questions/${id}`, { method: 'DELETE', token });
+      await loadBkData();
+      setFeedback({ type: 'ok', text: 'Pertanyaan tes kepribadian dihapus.' });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menghapus pertanyaan.' });
+    }
+  };
+
+  const handleSaveBkMentee = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    try {
+      const payload = {
+        studentName: menteeName,
+        nis: menteeNis,
+        className: menteeClass,
+        homeroomTeacher: menteeHomeroom,
+        focusArea: menteeFocus,
+        counselorNote: menteeNote,
+        status: menteeStatus,
+      };
+      if (editingMenteeId) {
+        await apiRequest(`/api/bk/mentees/${editingMenteeId}`, {
+          method: 'PUT',
+          token,
+          body: payload,
+        });
+        setFeedback({ type: 'ok', text: 'Data siswa didik BK diperbarui.' });
+      } else {
+        await apiRequest('/api/bk/mentees', { method: 'POST', token, body: payload });
+        setFeedback({ type: 'ok', text: 'Siswa didik BK baru berhasil ditambahkan.' });
+      }
+      setEditingMenteeId(null);
+      setMenteeName('');
+      setMenteeNis('');
+      setMenteeFocus('');
+      setMenteeNote('');
+      await loadBkData();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan daftar siswa didik.' });
+    }
+  };
+
+  const handleDeleteBkMentee = async (id: string) => {
+    try {
+      await apiRequest(`/api/bk/mentees/${id}`, { method: 'DELETE', token });
+      await loadBkData();
+      setFeedback({ type: 'ok', text: 'Data siswa didik BK dihapus.' });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menghapus siswa didik.' });
     }
   };
 
@@ -1320,90 +2034,195 @@ export function AcademicPortal({
             </div>
           )}
 
-          {/* TAB 2: PRESENSI DIGITAL */}
+          {/* TAB 2: PRESENSI DIGITAL (WAJIB SELFIE + GPS <= 50M + GOOGLE DRIVE) */}
           {activeTab === 'presensi' && (
             <div className="space-y-6">
               <div
                 className={`border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
               >
-                <h2 className="text-xl font-bold text-slate-900 dark:text-white">
-                  Presensi Digital Siswa
-                </h2>
-                <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-                  Catat kehadiran harian menggunakan kode sesi kelas dari wali kelas atau verifikasi GPS area madrasah.
-                </p>
-
-                <form onSubmit={handleCheckIn} className="mt-5 grid gap-4 sm:grid-cols-2">
+                <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Status Kehadiran
+                    <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+                      Presensi Digital Mandiri (GPS 50m & Wajib Selfie)
+                    </h2>
+                    <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+                      Siswa wajib mengambil foto selfie langsung, mengaktifkan koordinat GPS (maksimal radius{' '}
+                      <strong>50 meter</strong> dari area {SCHOOL_NAME}), serta memilih status presensi.
+                    </p>
+                  </div>
+                  {!googleConnected ? (
+                    <GoogleSignInButton onClick={handleConnectGoogleDrive} label="Sign in with Google (Drive)" />
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>Drive Aktif ({googleEmail})</span>
+                    </span>
+                  )}
+                </div>
+
+                <form onSubmit={handleCheckIn} className="mt-5 grid gap-6 lg:grid-cols-12">
+                  {/* Selfie Capture Panel */}
+                  <div className="space-y-3 lg:col-span-6">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      1. Foto Selfie Kehadiran (Wajib)
                     </label>
-                    <select
-                      value={attStatus}
-                      onChange={(e) => setAttStatus(e.target.value as 'Hadir' | 'Izin' | 'Sakit')}
-                      className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                    >
-                      <option value="Hadir">Hadir</option>
-                      <option value="Izin">Izin</option>
-                      <option value="Sakit">Sakit</option>
-                    </select>
+                    <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-slate-950">
+                      {selfieDataUrl ? (
+                        <img
+                          src={selfieDataUrl}
+                          alt="Pratinjau selfie presensi"
+                          className="aspect-[4/3] w-full object-cover"
+                        />
+                      ) : cameraActive ? (
+                        <video
+                          ref={videoRef}
+                          autoPlay
+                          playsInline
+                          muted
+                          className="aspect-[4/3] w-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex aspect-[4/3] flex-col items-center justify-center p-6 text-center text-slate-500 dark:text-slate-400">
+                          <Camera className="h-10 w-10 text-emerald-700 dark:text-emerald-400" />
+                          <p className="mt-2 text-xs font-medium">
+                            Klik tombol di bawah untuk mengaktifkan kamera depan atau ambil foto selfie.
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                    <canvas ref={canvasRef} className="hidden" />
+
+                    <div className="flex flex-wrap gap-2">
+                      {!cameraActive && !selfieDataUrl && (
+                        <button
+                          type="button"
+                          onClick={startSelfieCamera}
+                          className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold ${tokens.primaryBtn}`}
+                        >
+                          <Camera className="h-3.5 w-3.5" />
+                          <span>Nyalakan Kamera Selfie</span>
+                        </button>
+                      )}
+                      {cameraActive && (
+                        <button
+                          type="button"
+                          onClick={captureSelfiePhoto}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+                        >
+                          <Camera className="h-3.5 w-3.5" />
+                          <span>Ambil Foto Selfie</span>
+                        </button>
+                      )}
+                      {selfieDataUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelfieDataUrl('');
+                            void startSelfieCamera();
+                          }}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          <span>Ulangi Selfie</span>
+                        </button>
+                      )}
+                      <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
+                        <Upload className="h-3.5 w-3.5" />
+                        <span>Ambil / Pilih Foto Kamera</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="user"
+                          onChange={handleSelfieFileFallback}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
                   </div>
 
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Metode Verifikasi
-                    </label>
-                    <select
-                      value={attMethod}
-                      onChange={(e) => setAttMethod(e.target.value as 'GPS Kampus' | 'Kode Kelas')}
-                      className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                    >
-                      <option value="Kode Kelas">Kode Sesi Kelas (USWAH-2026)</option>
-                      <option value="GPS Kampus">Lokasi GPS Perangkat</option>
-                    </select>
-                  </div>
-
-                  {attMethod === 'Kode Kelas' ? (
+                  {/* GPS & Presence Status Choices */}
+                  <div className="space-y-4 lg:col-span-6">
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                        Kode Kelas Hari Ini
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        2. Verifikasi Titik GPS Kampus (Maks. 50 Meter)
+                      </label>
+                      <div className="mt-1.5 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+                            <Compass className={`h-4 w-4 shrink-0 ${tokens.primaryText}`} />
+                            {gpsCoords ? (
+                              <span className="font-mono">
+                                {gpsCoords.lat.toFixed(6)}, {gpsCoords.lng.toFixed(6)}
+                              </span>
+                            ) : (
+                              <span>Koordinat GPS belum diambil</span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={gpsFetching}
+                            onClick={() =>
+                              void fetchGpsLocation().catch((err) =>
+                                setFeedback({
+                                  type: 'err',
+                                  text: err instanceof Error ? err.message : 'Gagal mengakses GPS perangkat.',
+                                })
+                              )
+                            }
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                          >
+                            <MapPin className="h-3.5 w-3.5" />
+                            <span>{gpsFetching ? 'Mengambil GPS...' : 'Ambil Lokasi GPS'}</span>
+                          </button>
+                        </div>
+                        <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                          Server menghitung jarak koordinat Anda terhadap kampus {SCHOOL_NAME}. Jarak lebih dari 50 meter otomatis ditolak.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        3. Pilihan Presensi
+                      </label>
+                      <div className="mt-1.5 grid grid-cols-3 gap-2">
+                        {(['Hadir', 'Izin', 'Sakit'] as const).map((statusOption) => (
+                          <button
+                            key={statusOption}
+                            type="button"
+                            onClick={() => setAttStatus(statusOption)}
+                            className={`min-h-[42px] rounded-lg border px-3 py-2 text-xs font-bold transition-colors ${
+                              attStatus === statusOption
+                                ? tokens.primaryBtn
+                                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200'
+                            }`}
+                          >
+                            {statusOption}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Keterangan Tambahan (Opsional)
                       </label>
                       <input
                         type="text"
-                        value={classCode}
-                        onChange={(e) => setClassCode(e.target.value)}
-                        placeholder="USWAH-2026"
-                        className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        value={attNote}
+                        onChange={(e) => setAttNote(e.target.value)}
+                        placeholder="Contoh: Hadir apel pagi di lapangan madrasah"
+                        className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                       />
                     </div>
-                  ) : (
-                    <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300">
-                      <MapPin className={`h-4 w-4 shrink-0 ${tokens.primaryText}`} />
-                      <span>Browser akan meminta izin lokasi saat tombol kirim ditekan.</span>
-                    </div>
-                  )}
 
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Keterangan (Opsional)
-                    </label>
-                    <input
-                      type="text"
-                      value={attNote}
-                      onChange={(e) => setAttNote(e.target.value)}
-                      placeholder="Contoh: Hadir apel pagi"
-                      className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                    />
-                  </div>
-
-                  <div className="sm:col-span-2">
                     <button
                       type="submit"
                       disabled={attLoading}
-                      className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold disabled:opacity-60 ${tokens.primaryBtn}`}
+                      className={`inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold disabled:opacity-60 ${tokens.primaryBtn}`}
                     >
                       <UserCheck className="h-4 w-4" />
-                      <span>{attLoading ? 'Mencatat Presensi...' : 'Kirim Presensi Sekarang'}</span>
+                      <span>{attLoading ? 'Memverifikasi GPS & Selfie...' : 'Kirim Presensi & Sinkron Monitoring'}</span>
                     </button>
                   </div>
                 </form>
@@ -1413,9 +2232,14 @@ export function AcademicPortal({
                 className={`border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                    Riwayat Presensi
-                  </h3>
+                  <div>
+                    <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                      Riwayat Presensi & Bukti Selfie
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Seluruh data hadir siswa langsung masuk ke halaman Monitoring Siswa (Orang Tua) dan dapat dicadangkan ke Google Drive.
+                    </p>
+                  </div>
                   <button
                     type="button"
                     onClick={exportAttendanceCsv}
@@ -1430,25 +2254,41 @@ export function AcademicPortal({
                   <table className="w-full text-left text-sm">
                     <thead>
                       <tr className="border-b border-slate-200 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                        <th className="py-2.5 pr-4 font-medium">Tanggal</th>
-                        <th className="py-2.5 pr-4 font-medium">Waktu</th>
-                        <th className="py-2.5 pr-4 font-medium">Status</th>
-                        <th className="py-2.5 pr-4 font-medium">Metode</th>
-                        <th className="py-2.5 font-medium">Keterangan</th>
+                        <th className="py-2.5 pr-4 font-medium">Selfie</th>
+                        <th className="py-2.5 pr-4 font-medium">Tanggal & Waktu</th>
+                        <th className="py-2.5 pr-4 font-medium">Siswa & Kelas</th>
+                        <th className="py-2.5 pr-4 font-medium">Status & Jarak</th>
+                        <th className="py-2.5 pr-4 font-medium">Keterangan</th>
+                        <th className="py-2.5 font-medium">Google Drive</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                       {attendance.map((row) => (
                         <tr key={row.id}>
-                          <td className="py-3 pr-4 font-mono text-xs text-slate-800 tabular-nums dark:text-slate-200">
-                            {formatIndonesianDate(row.date)}
-                          </td>
-                          <td className="py-3 pr-4 font-mono text-xs text-slate-600 tabular-nums dark:text-slate-400">
-                            {row.time} WIB
-                          </td>
                           <td className="py-3 pr-4">
+                            {row.selfieUrl ? (
+                              <img
+                                src={row.selfieUrl}
+                                alt={`Selfie ${row.studentName}`}
+                                className="h-11 w-11 rounded-lg border border-slate-200 object-cover dark:border-slate-700"
+                              />
+                            ) : (
+                              <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400 dark:border-slate-700 dark:bg-slate-800">
+                                <Camera className="h-4 w-4" />
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 pr-4 font-mono text-xs text-slate-800 tabular-nums dark:text-slate-200">
+                            <p>{formatIndonesianDate(row.date)}</p>
+                            <p className="text-slate-500">{row.time} WIB</p>
+                          </td>
+                          <td className="py-3 pr-4 text-xs">
+                            <p className="font-semibold text-slate-900 dark:text-white">{row.studentName}</p>
+                            <p className="text-slate-500">{row.className}</p>
+                          </td>
+                          <td className="py-3 pr-4 text-xs">
                             <span
-                              className={`text-xs font-semibold ${
+                              className={`font-bold ${
                                 row.status === 'Hadir'
                                   ? 'text-emerald-700 dark:text-emerald-400'
                                   : row.status === 'Izin'
@@ -1458,12 +2298,42 @@ export function AcademicPortal({
                             >
                               {row.status}
                             </span>
+                            {row.distanceMeters !== undefined && (
+                              <p className="font-mono text-[11px] text-slate-500">{row.distanceMeters} m</p>
+                            )}
                           </td>
-                          <td className="py-3 pr-4 text-xs text-slate-700 dark:text-slate-300">
-                            {row.method}
-                          </td>
-                          <td className="py-3 text-xs text-slate-500 dark:text-slate-400">
+                          <td className="py-3 pr-4 text-xs text-slate-500 dark:text-slate-400">
                             {row.note}
+                          </td>
+                          <td className="py-3 text-xs">
+                            {row.driveWebViewLink ? (
+                              <a
+                                href={row.driveWebViewLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={`inline-flex items-center gap-1 font-semibold hover:underline ${tokens.primaryText}`}
+                              >
+                                <span>Tersimpan di Drive</span>
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            ) : row.selfieUrl ? (
+                              <button
+                                type="button"
+                                onClick={() => setPendingSelfieDriveRecord(row)}
+                                disabled={!googleConnected}
+                                title={
+                                  googleConnected
+                                    ? 'Unggah foto selfie ini ke Google Drive'
+                                    : 'Klik Sign in with Google terlebih dahulu'
+                                }
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200"
+                              >
+                                <CloudUpload className="h-3 w-3" />
+                                <span>Simpan ke Drive</span>
+                              </button>
+                            ) : (
+                              <span className="text-slate-400">-</span>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -1782,172 +2652,862 @@ export function AcademicPortal({
             </div>
           )}
 
-          {/* TAB 5: BIMBINGAN KONSELING */}
+          {/* TAB 5: BIMBINGAN KONSELING & LAYANAN MANDIRI */}
           {activeTab === 'bk' && (
-            <div className="grid gap-6 lg:grid-cols-12">
-              <form
-                onSubmit={handleBookCounseling}
-                className={`space-y-4 border border-slate-200 bg-white p-6 lg:col-span-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
-              >
-                <div className={`flex items-center gap-2 text-xs font-semibold ${tokens.primaryText}`}>
-                  <Lock className="h-4 w-4" />
-                  <span>Layanan Konseling Terjamin Kerahasiaannya</span>
-                </div>
-                <h2 className="text-xl font-bold text-slate-900 dark:text-white">
-                  Ajukan Jadwal Bimbingan Konseling
-                </h2>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Pilih Guru Konselor (BK)
-                  </label>
-                  <select
-                    value={counselorName}
-                    onChange={(e) => setCounselorName(e.target.value)}
-                    className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                  >
-                    <option value="Ayu Lestari, M.Pd. (Konselor Karir, PTN & PTKIN)">
-                      Ayu Lestari, M.Pd. (Konselor Karir, PTN & PTKIN)
-                    </option>
-                    <option value="Drs. Hendra Wijaya (Konselor Akademik)">
-                      Drs. Hendra Wijaya (Konselor Akademik)
-                    </option>
-                    <option value="Nadia Kusuma, S.Psi. (Konselor Psikososial)">
-                      Nadia Kusuma, S.Psi. (Konselor Psikososial)
-                    </option>
-                  </select>
-                </div>
-
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Bidang Konseling
-                    </label>
-                    <select
-                      value={bkCategory}
-                      onChange={(e) => setBkCategory(e.target.value as CounselingRequest['category'])}
-                      className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                    >
-                      <option value="Karir & PTN">Karir & PTN/PTKIN</option>
-                      <option value="Akademik">Akademik</option>
-                      <option value="Sosial & Pribadi">Sosial & Pribadi</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Tanggal Pilihan
-                    </label>
-                    <input
-                      type="date"
-                      required
-                      value={bkDate}
-                      onChange={(e) => setBkDate(e.target.value)}
-                      className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Sesi Waktu
-                  </label>
-                  <select
-                    value={bkSlot}
-                    onChange={(e) => setBkSlot(e.target.value)}
-                    className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                  >
-                    <option value="08:30 – 09:15 WIB">08:30 – 09:15 WIB</option>
-                    <option value="10:00 – 10:45 WIB">10:00 – 10:45 WIB</option>
-                    <option value="13:30 – 14:15 WIB">13:30 – 14:15 WIB</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Topik / Kebutuhan Konsultasi
-                  </label>
-                  <textarea
-                    rows={3}
-                    required
-                    value={bkTopic}
-                    onChange={(e) => setBkTopic(e.target.value)}
-                    placeholder="Tuliskan hal yang ingin dikonsultasikan..."
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                  />
-                </div>
-
-                <label className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={bkConfidential}
-                    onChange={(e) => setBkConfidential(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-emerald-700"
-                  />
-                  <span>Sembunyikan nama dari ringkasan notifikasi publik (Sesi Privat)</span>
-                </label>
-
-                <button
-                  type="submit"
-                  disabled={bkSaving}
-                  className={`min-h-[44px] w-full rounded-lg px-4 py-2.5 text-sm font-semibold ${tokens.primaryBtn}`}
-                >
-                  {bkSaving ? 'Mengirim Pengajuan...' : 'Ajukan Jadwal Konseling'}
-                </button>
-              </form>
-
+            <div className="space-y-6">
+              {/* Sub-tab Switcher */}
               <div
-                className={`border border-slate-200 bg-white p-6 lg:col-span-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+                className={`border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
               >
-                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                  Riwayat & Status Pengajuan BK
-                </h3>
-                <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
-                  {counseling.map((item) => (
-                    <div key={item.id} className="py-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <p className="text-xs text-slate-500 dark:text-slate-400">
-                            {item.category} · {formatIndonesianDate(item.preferredDate)} ·{' '}
-                            {item.preferredSlot}
-                          </p>
-                          <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">
-                            {item.counselorName}
-                          </p>
-                        </div>
-                        <span
-                          className={`text-xs font-semibold ${
-                            item.status === 'Disetujui' || item.status === 'Selesai'
-                              ? 'text-emerald-700 dark:text-emerald-400'
-                              : 'text-amber-700 dark:text-amber-400'
-                          }`}
-                        >
-                          {item.status}
-                        </span>
-                      </div>
-                      <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                        {item.topic}
-                      </p>
-                      {item.counselorNote && (
-                        <p className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700 dark:bg-slate-950 dark:text-slate-300">
-                          Catatan Konselor: {item.counselorNote}
-                        </p>
-                      )}
-                      {(authUser.role === 'teacher' || authUser.role === 'admin') &&
-                        item.status === 'Menunggu Jadwal' && (
-                          <div className="mt-3 flex gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleApproveCounseling(item.id, 'Disetujui')}
-                              className={`rounded-md px-3 py-1.5 text-xs font-medium ${tokens.primaryBtn}`}
-                            >
-                              Setujui Jadwal
-                            </button>
-                          </div>
-                        )}
-                    </div>
-                  ))}
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <p className={`text-xs font-semibold ${tokens.primaryText}`}>
+                      Layanan Bimbingan Konseling Terpadu · {SCHOOL_NAME}
+                    </p>
+                    <h2 className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                      Portal Bimbingan Konseling & Layanan Mandiri Siswa
+                    </h2>
+                  </div>
+                  <div className="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+                    {(
+                      [
+                        { id: 'konseling', label: 'Konseling & Siswa Didik' },
+                        { id: 'diagnostik', label: 'Assessment & Diagnostik BK' },
+                        { id: 'kepribadian', label: 'Tes Kepribadian Siswa' },
+                      ] as const
+                    ).map((sub) => (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => setBkSubTab(sub.id)}
+                        className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                          bkSubTab === sub.id
+                            ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {sub.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
+
+              {bkSubTab === 'konseling' && (
+                <div className="space-y-6">
+                  <div className="grid gap-6 lg:grid-cols-12">
+                    <form
+                      onSubmit={handleBookCounseling}
+                      className={`space-y-4 border border-slate-200 bg-white p-6 lg:col-span-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+                    >
+                      <div className={`flex items-center gap-2 text-xs font-semibold ${tokens.primaryText}`}>
+                        <Lock className="h-4 w-4" />
+                        <span>Layanan Konseling Terjamin Kerahasiaannya</span>
+                      </div>
+                      <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                        Ajukan Jadwal Bimbingan Konseling
+                      </h3>
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                          Pilih Guru Konselor (BK)
+                        </label>
+                        <select
+                          value={counselorName}
+                          onChange={(e) => setCounselorName(e.target.value)}
+                          className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        >
+                          <option value="Ayu Lestari, M.Pd. (Konselor Karir, PTN & PTKIN)">
+                            Ayu Lestari, M.Pd. (Konselor Karir, PTN & PTKIN)
+                          </option>
+                          <option value="Drs. Hendra Wijaya (Konselor Akademik)">
+                            Drs. Hendra Wijaya (Konselor Akademik)
+                          </option>
+                          <option value="Nadia Kusuma, S.Psi. (Konselor Psikososial)">
+                            Nadia Kusuma, S.Psi. (Konselor Psikososial)
+                          </option>
+                        </select>
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                            Bidang Konseling
+                          </label>
+                          <select
+                            value={bkCategory}
+                            onChange={(e) => setBkCategory(e.target.value as CounselingRequest['category'])}
+                            className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                          >
+                            <option value="Karir & PTN">Karir & PTN/PTKIN</option>
+                            <option value="Akademik">Akademik</option>
+                            <option value="Sosial & Pribadi">Sosial & Pribadi</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                            Tanggal Pilihan
+                          </label>
+                          <input
+                            type="date"
+                            required
+                            value={bkDate}
+                            onChange={(e) => setBkDate(e.target.value)}
+                            className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                          Sesi Waktu
+                        </label>
+                        <select
+                          value={bkSlot}
+                          onChange={(e) => setBkSlot(e.target.value)}
+                          className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        >
+                          <option value="08:30 – 09:15 WIB">08:30 – 09:15 WIB</option>
+                          <option value="10:00 – 10:45 WIB">10:00 – 10:45 WIB</option>
+                          <option value="13:30 – 14:15 WIB">13:30 – 14:15 WIB</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                          Topik / Kebutuhan Konsultasi
+                        </label>
+                        <textarea
+                          rows={3}
+                          required
+                          value={bkTopic}
+                          onChange={(e) => setBkTopic(e.target.value)}
+                          placeholder="Tuliskan hal yang ingin dikonsultasikan..."
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        />
+                      </div>
+
+                      <label className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={bkConfidential}
+                          onChange={(e) => setBkConfidential(e.target.checked)}
+                          className="h-4 w-4 rounded border-slate-300 text-emerald-700"
+                        />
+                        <span>Sembunyikan nama dari ringkasan notifikasi publik (Sesi Privat)</span>
+                      </label>
+
+                      <button
+                        type="submit"
+                        disabled={bkSaving}
+                        className={`min-h-[44px] w-full rounded-lg px-4 py-2.5 text-sm font-semibold ${tokens.primaryBtn}`}
+                      >
+                        {bkSaving ? 'Mengirim Pengajuan...' : 'Ajukan Jadwal Konseling'}
+                      </button>
+                    </form>
+
+                    <div
+                      className={`border border-slate-200 bg-white p-6 lg:col-span-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+                    >
+                      <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                        Riwayat & Status Pengajuan BK
+                      </h3>
+                      <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
+                        {counseling.map((item) => (
+                          <div key={item.id} className="py-4">
+                            <div className="flex items-start justify-between gap-3">
+                              <div>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                  {item.category} · {formatIndonesianDate(item.preferredDate)} ·{' '}
+                                  {item.preferredSlot}
+                                </p>
+                                <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">
+                                  {item.counselorName}
+                                </p>
+                              </div>
+                              <span
+                                className={`text-xs font-semibold ${
+                                  item.status === 'Disetujui' || item.status === 'Selesai'
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-amber-700 dark:text-amber-400'
+                                }`}
+                              >
+                                {item.status}
+                              </span>
+                            </div>
+                            <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                              {item.topic}
+                            </p>
+                            {item.counselorNote && (
+                              <p className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700 dark:bg-slate-950 dark:text-slate-300">
+                                Catatan Konselor: {item.counselorNote}
+                              </p>
+                            )}
+                            {(authUser.role === 'teacher' || authUser.role === 'admin') &&
+                              item.status === 'Menunggu Jadwal' && (
+                                <div className="mt-3 flex gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleApproveCounseling(item.id, 'Disetujui')}
+                                    className={`rounded-md px-3 py-1.5 text-xs font-medium ${tokens.primaryBtn}`}
+                                  >
+                                    Setujui Jadwal
+                                  </button>
+                                </div>
+                              )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Daftar Siswa Didik Guru BK */}
+                  <div
+                    className={`border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                          Daftar Siswa Didik & Pemantauan Guru BK ({bkMentees.length})
+                        </h3>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                          Guru BK dapat menginput dan mengedit daftar siswa didik binaan, fokus pendampingan, serta catatan tindak lanjut.
+                        </p>
+                      </div>
+                    </div>
+
+                    {(authUser.role === 'teacher' || authUser.role === 'admin') && (
+                      <form onSubmit={handleSaveBkMentee} className="mt-4 grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-950">
+                        <input
+                          type="text"
+                          required
+                          value={menteeName}
+                          onChange={(e) => setMenteeName(e.target.value)}
+                          placeholder="Nama Lengkap Siswa Didik"
+                          className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        />
+                        <input
+                          type="text"
+                          required
+                          value={menteeNis}
+                          onChange={(e) => setMenteeNis(e.target.value)}
+                          placeholder="NIS Siswa"
+                          className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        />
+                        <input
+                          type="text"
+                          value={menteeClass}
+                          onChange={(e) => setMenteeClass(e.target.value)}
+                          placeholder="Kelas (misal XI IPA 1)"
+                          className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        />
+                        <input
+                          type="text"
+                          value={menteeHomeroom}
+                          onChange={(e) => setMenteeHomeroom(e.target.value)}
+                          placeholder="Wali Kelas"
+                          className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        />
+                        <input
+                          type="text"
+                          required
+                          value={menteeFocus}
+                          onChange={(e) => setMenteeFocus(e.target.value)}
+                          placeholder="Fokus Pendampingan / Minat Karir"
+                          className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        />
+                        <select
+                          value={menteeStatus}
+                          onChange={(e) => setMenteeStatus(e.target.value as BkMenteeRecord['status'])}
+                          className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        >
+                          <option value="Pemantauan Rutin">Pemantauan Rutin</option>
+                          <option value="Konseling Aktif">Konseling Aktif</option>
+                          <option value="Selesai">Selesai</option>
+                        </select>
+                        <input
+                          type="text"
+                          value={menteeNote}
+                          onChange={(e) => setMenteeNote(e.target.value)}
+                          placeholder="Catatan Guru BK / Tindak Lanjut"
+                          className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 sm:col-span-2 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        />
+                        <div className="flex gap-2">
+                          <button
+                            type="submit"
+                            className={`inline-flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-lg px-3 text-xs font-semibold ${tokens.primaryBtn}`}
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>{editingMenteeId ? 'Simpan Edit' : 'Tambah Siswa Didik'}</span>
+                          </button>
+                          {editingMenteeId && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingMenteeId(null);
+                                setMenteeName('');
+                                setMenteeNis('');
+                                setMenteeFocus('');
+                                setMenteeNote('');
+                              }}
+                              className="min-h-[38px] rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:text-slate-300"
+                            >
+                              Batal
+                            </button>
+                          )}
+                        </div>
+                      </form>
+                    )}
+
+                    <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
+                      {bkMentees.length === 0 ? (
+                        <p className="py-6 text-center text-xs text-slate-500">Belum ada data siswa didik BK.</p>
+                      ) : (
+                        bkMentees.map((m) => (
+                          <div key={m.id} className="flex flex-wrap items-start justify-between gap-3 py-3.5 text-xs">
+                            <div>
+                              <p className="font-semibold text-slate-900 dark:text-white">
+                                {m.studentName} <span className="font-mono text-slate-500">({m.nis})</span> · {m.className}
+                              </p>
+                              <p className="mt-0.5 font-medium text-emerald-700 dark:text-emerald-400">
+                                Fokus: {m.focusArea} · Status: {m.status}
+                              </p>
+                              <p className="mt-1 text-slate-600 dark:text-slate-300">
+                                Wali Kelas: {m.homeroomTeacher} — {m.counselorNote}
+                              </p>
+                            </div>
+                            {(authUser.role === 'teacher' || authUser.role === 'admin') && (
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingMenteeId(m.id);
+                                    setMenteeName(m.studentName);
+                                    setMenteeNis(m.nis);
+                                    setMenteeClass(m.className);
+                                    setMenteeHomeroom(m.homeroomTeacher);
+                                    setMenteeFocus(m.focusArea);
+                                    setMenteeNote(m.counselorNote);
+                                    setMenteeStatus(m.status);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                                >
+                                  <Edit3 className="h-3 w-3" />
+                                  <span>Edit</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteBkMentee(m.id)}
+                                  className="inline-flex items-center gap-1 text-red-600 hover:underline dark:text-red-400"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  <span>Hapus</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* BK SUBTAB 2: LAYANAN MANDIRI - ASSESSMENT & DIAGNOSTIK BK */}
+              {bkSubTab === 'diagnostik' && (
+                <div className="space-y-6">
+                  {activeDiagResult ? (
+                    <div
+                      className={`border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
+                        <div>
+                          <p className={`text-xs font-semibold ${tokens.primaryText}`}>
+                            Laporan Hasil Assessment & Diagnostik BK · {SCHOOL_NAME}
+                          </p>
+                          <h3 className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                            {activeDiagResult.studentName} ({activeDiagResult.className})
+                          </h3>
+                          <p className="text-xs text-slate-500">
+                            Tanggal: {formatIndonesianDate(activeDiagResult.submittedAt)}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-2 print:hidden">
+                          <button
+                            type="button"
+                            onClick={() => window.print()}
+                            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold ${tokens.primaryBtn}`}
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                            <span>Cetak Hasil</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setActiveDiagResult(null)}
+                            className="min-h-[38px] rounded-lg border border-slate-300 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                          >
+                            Isi Ulang Diagnostik
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="mt-5 grid gap-4 sm:grid-cols-3">
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 dark:border-emerald-800 dark:bg-emerald-950/50">
+                          <p className="text-xs font-medium text-emerald-800 dark:text-emerald-300">Skor Diagnostik</p>
+                          <p className="mt-1 font-mono text-3xl font-bold text-emerald-950 dark:text-white">
+                            {activeDiagResult.percentage}%
+                          </p>
+                          <p className="text-xs text-emerald-700 dark:text-emerald-300">
+                            ({activeDiagResult.totalScore} / {activeDiagResult.maxScore} poin)
+                          </p>
+                        </div>
+                        <div className="rounded-xl border border-slate-200 p-4 sm:col-span-2 dark:border-slate-800">
+                          <p className="text-xs font-semibold text-slate-500">Kategori Kesiapan</p>
+                          <p className="mt-1 text-base font-bold text-slate-900 dark:text-white">
+                            {activeDiagResult.levelLabel}
+                          </p>
+                          <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                            {activeDiagResult.recommendation}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="mt-5 divide-y divide-slate-100 dark:divide-slate-800">
+                        {activeDiagResult.answers.map((ans, idx) => (
+                          <div key={ans.questionId} className="py-3 text-xs">
+                            <p className="font-semibold text-slate-900 dark:text-white">
+                              {idx + 1}. {ans.prompt}
+                            </p>
+                            <p className="mt-1 text-emerald-700 dark:text-emerald-400">
+                              Jawaban: {ans.chosenLabel} (Poin {ans.score})
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <form
+                      onSubmit={handleSubmitBkDiagnostic}
+                      className={`space-y-5 border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+                    >
+                      <div>
+                        <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                          Layanan Mandiri: Assessment & Diagnostik BK ({bkDiagQuestions.length} Butir)
+                        </h3>
+                        <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                          Jawab seluruh pertanyaan refleksi di bawah ini untuk mengetahui tingkat kesiapan belajar serta rekomendasi pendampingan Guru BK.
+                        </p>
+                      </div>
+
+                      <div className="space-y-4">
+                        {bkDiagQuestions.map((q, idx) => (
+                          <div key={q.id} className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
+                              {q.category}
+                            </p>
+                            <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">
+                              {idx + 1}. {q.prompt}
+                            </p>
+                            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                              {q.options.map((opt, optIdx) => {
+                                const selected = diagAnswers[q.id] === optIdx;
+                                return (
+                                  <button
+                                    key={opt.label}
+                                    type="button"
+                                    onClick={() =>
+                                      setDiagAnswers((prev) => ({ ...prev, [q.id]: optIdx }))
+                                    }
+                                    className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+                                      selected
+                                        ? 'border-emerald-700 bg-emerald-50 font-semibold text-emerald-950 dark:border-emerald-500 dark:bg-emerald-950/60 dark:text-white'
+                                        : 'border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <button
+                        type="submit"
+                        className={`min-h-[44px] rounded-lg px-6 py-2.5 text-sm font-semibold ${tokens.primaryBtn}`}
+                      >
+                        Lihat Hasil Diagnostik & Siap Cetak
+                      </button>
+                    </form>
+                  )}
+
+                  {bkDiagSubmissions.length > 0 && (
+                    <div
+                      className={`border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+                    >
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                        Riwayat Hasil Diagnostik ({bkDiagSubmissions.length})
+                      </h3>
+                      <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
+                        {bkDiagSubmissions.map((sub) => (
+                          <div key={sub.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
+                            <div>
+                              <p className="font-semibold text-slate-900 dark:text-white">
+                                {sub.studentName} · {sub.levelLabel} ({sub.percentage}%)
+                              </p>
+                              <p className="text-slate-500">{formatIndonesianDate(sub.submittedAt)}</p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setActiveDiagResult(sub)}
+                              className={`inline-flex items-center gap-1 font-semibold hover:underline ${tokens.primaryText}`}
+                            >
+                              <Printer className="h-3.5 w-3.5" />
+                              <span>Buka & Cetak</span>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {(authUser.role === 'teacher' || authUser.role === 'admin') && (
+                    <div
+                      className={`border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+                    >
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                        Panel Guru BK: Tambah & Edit Pertanyaan Diagnostik
+                      </h3>
+                      <form onSubmit={handleSaveDiagQuestion} className="mt-4 space-y-3">
+                        <div className="grid gap-3 sm:grid-cols-3">
+                          <select
+                            value={diagQCategory}
+                            onChange={(e) =>
+                              setDiagQCategory(e.target.value as BkDiagnosticQuestion['category'])
+                            }
+                            className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                          >
+                            <option value="Kesiapan Belajar">Kesiapan Belajar</option>
+                            <option value="Kesehatan Mental">Kesehatan Mental</option>
+                            <option value="Karir & Masa Depan">Karir & Masa Depan</option>
+                            <option value="Kedisiplinan">Kedisiplinan</option>
+                          </select>
+                          <input
+                            type="text"
+                            required
+                            value={diagQPrompt}
+                            onChange={(e) => setDiagQPrompt(e.target.value)}
+                            placeholder="Tulis pertanyaan diagnostik BK..."
+                            className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 sm:col-span-2 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                          />
+                        </div>
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          {diagOptLabels.map((lbl, i) => (
+                            <input
+                              key={i}
+                              type="text"
+                              value={lbl}
+                              onChange={(e) =>
+                                setDiagOptLabels((prev) => {
+                                  const next = [...prev] as [string, string, string, string];
+                                  next[i] = e.target.value;
+                                  return next;
+                                })
+                              }
+                              placeholder={`Pilihan ${i + 1} (Skor ${4 - i})`}
+                              className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                            />
+                          ))}
+                        </div>
+                        <div className="flex gap-2">
+                          <button
+                            type="submit"
+                            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-4 text-xs font-semibold ${tokens.primaryBtn}`}
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>{editingDiagId ? 'Simpan Perubahan Soal' : 'Tambah Pertanyaan Diagnostik'}</span>
+                          </button>
+                          {editingDiagId && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingDiagId(null);
+                                setDiagQPrompt('');
+                              }}
+                              className="min-h-[38px] rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:text-slate-300"
+                            >
+                              Batal
+                            </button>
+                          )}
+                        </div>
+                      </form>
+
+                      <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
+                        {bkDiagQuestions.map((q) => (
+                          <div key={q.id} className="flex items-center justify-between gap-3 py-2.5 text-xs">
+                            <div>
+                              <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                                [{q.category}]
+                              </span>{' '}
+                              <span className="text-slate-900 dark:text-white">{q.prompt}</span>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingDiagId(q.id);
+                                  setDiagQCategory(q.category);
+                                  setDiagQPrompt(q.prompt);
+                                  setDiagOptLabels([
+                                    q.options[0]?.label || '',
+                                    q.options[1]?.label || '',
+                                    q.options[2]?.label || '',
+                                    q.options[3]?.label || '',
+                                  ]);
+                                }}
+                                className="rounded border border-slate-300 px-2 py-1 font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteDiagQuestion(q.id)}
+                                className="text-red-600 hover:underline dark:text-red-400"
+                              >
+                                Hapus
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* BK SUBTAB 3: TES KEPRIBADIAN SISWA */}
+              {bkSubTab === 'kepribadian' && (
+                <div className="space-y-6">
+                  {activePersResult ? (
+                    <div
+                      className={`border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
+                        <div>
+                          <p className={`text-xs font-semibold ${tokens.primaryText}`}>
+                            Profil Hasil Tes Kepribadian Siswa · {SCHOOL_NAME}
+                          </p>
+                          <h3 className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                            {activePersResult.studentName} — Tipe {activePersResult.dominantType}
+                          </h3>
+                        </div>
+                        <div className="flex flex-wrap gap-2 print:hidden">
+                          <button
+                            type="button"
+                            onClick={() => window.print()}
+                            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold ${tokens.primaryBtn}`}
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                            <span>Cetak Profil Kepribadian</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setActivePersResult(null)}
+                            className="min-h-[38px] rounded-lg border border-slate-300 px-3.5 py-1.5 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200"
+                          >
+                            Ulangi Tes
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="mt-5 grid gap-6 lg:grid-cols-12">
+                        <div className="space-y-3 lg:col-span-6">
+                          {(Object.keys(activePersResult.scores) as PersonalityDimension[]).map((dim) => {
+                            const totalPts = Object.values(activePersResult.scores).reduce((a, b) => a + b, 0) || 1;
+                            const pct = Math.round((activePersResult.scores[dim] / totalPts) * 100);
+                            return (
+                              <div key={dim} className="space-y-1">
+                                <div className="flex justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                  <span>{dim}</span>
+                                  <span className="font-mono">{pct}%</span>
+                                </div>
+                                <div className="h-2.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                                  <div
+                                    className="h-full bg-emerald-600"
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 lg:col-span-6 dark:border-slate-800 dark:bg-slate-950">
+                          <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                            <Sparkles className="h-4 w-4" />
+                            <span>Karakteristik Dominan: {activePersResult.dominantType}</span>
+                          </div>
+                          <p className="mt-2 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                            {activePersResult.summary}
+                          </p>
+                          <p className="mt-3 text-xs font-semibold text-slate-900 dark:text-white">
+                            Rekomendasi Jurusan & Karir:
+                          </p>
+                          <ul className="mt-1 list-disc pl-4 text-xs text-slate-600 dark:text-slate-300">
+                            {activePersResult.careerSuggestions.map((c) => (
+                              <li key={c}>{c}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <form
+                      onSubmit={handleSubmitBkPersonality}
+                      className={`space-y-5 border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+                    >
+                      <div>
+                        <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                          Tes Kepribadian & Minat Karir Siswa ({bkPersQuestions.length} Pertanyaan)
+                        </h3>
+                        <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                          Pilih pernyataan yang paling menggambarkan gaya kerja, minat belajar, dan kepribadian Anda.
+                        </p>
+                      </div>
+
+                      <div className="space-y-4">
+                        {bkPersQuestions.map((q, idx) => (
+                          <div key={q.id} className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                            <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                              {idx + 1}. {q.prompt}
+                            </p>
+                            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                              {q.options.map((opt, optIdx) => {
+                                const selected = persAnswers[q.id] === optIdx;
+                                return (
+                                  <button
+                                    key={opt.label}
+                                    type="button"
+                                    onClick={() =>
+                                      setPersAnswers((prev) => ({ ...prev, [q.id]: optIdx }))
+                                    }
+                                    className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+                                      selected
+                                        ? 'border-emerald-700 bg-emerald-50 font-semibold text-emerald-950 dark:border-emerald-500 dark:bg-emerald-950/60 dark:text-white'
+                                        : 'border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <button
+                        type="submit"
+                        className={`min-h-[44px] rounded-lg px-6 py-2.5 text-sm font-semibold ${tokens.primaryBtn}`}
+                      >
+                        Proses Hasil Tes Kepribadian
+                      </button>
+                    </form>
+                  )}
+
+                  {(authUser.role === 'teacher' || authUser.role === 'admin') && (
+                    <div
+                      className={`border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+                    >
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                        Panel Guru BK: Tambah & Edit Pertanyaan Tes Kepribadian
+                      </h3>
+                      <form onSubmit={handleSavePersQuestion} className="mt-4 space-y-3">
+                        <input
+                          type="text"
+                          required
+                          value={persQPrompt}
+                          onChange={(e) => setPersQPrompt(e.target.value)}
+                          placeholder="Tulis pertanyaan tes kepribadian..."
+                          className="min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        />
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          {(['Analitis', 'Kreatif', 'Sosial', 'Praktis'] as const).map((dim, i) => (
+                            <input
+                              key={dim}
+                              type="text"
+                              value={persOptLabels[i]}
+                              onChange={(e) =>
+                                setPersOptLabels((prev) => {
+                                  const next = [...prev] as [string, string, string, string];
+                                  next[i] = e.target.value;
+                                  return next;
+                                })
+                              }
+                              placeholder={`Pilihan dimensi ${dim}`}
+                              className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                            />
+                          ))}
+                        </div>
+                        <div className="flex gap-2">
+                          <button
+                            type="submit"
+                            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-4 text-xs font-semibold ${tokens.primaryBtn}`}
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>{editingPersId ? 'Simpan Edit Soal' : 'Tambah Soal Kepribadian'}</span>
+                          </button>
+                          {editingPersId && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingPersId(null);
+                                setPersQPrompt('');
+                              }}
+                              className="min-h-[38px] rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:text-slate-300"
+                            >
+                              Batal
+                            </button>
+                          )}
+                        </div>
+                      </form>
+
+                      <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
+                        {bkPersQuestions.map((q) => (
+                          <div key={q.id} className="flex items-center justify-between gap-3 py-2.5 text-xs">
+                            <span className="text-slate-900 dark:text-white">{q.prompt}</span>
+                            <div className="flex shrink-0 items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingPersId(q.id);
+                                  setPersQPrompt(q.prompt);
+                                  setPersOptLabels([
+                                    q.options[0]?.label || '',
+                                    q.options[1]?.label || '',
+                                    q.options[2]?.label || '',
+                                    q.options[3]?.label || '',
+                                  ]);
+                                }}
+                                className="rounded border border-slate-300 px-2 py-1 font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeletePersQuestion(q.id)}
+                                className="text-red-600 hover:underline dark:text-red-400"
+                              >
+                                Hapus
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -2379,10 +3939,12 @@ export function AcademicPortal({
                     [
                       { id: 'tema', label: 'Tema, Wallpaper & Running Text', icon: Palette },
                       { id: 'beranda', label: 'Edit Beranda', icon: Home },
-                      { id: 'profil', label: 'Edit Profil', icon: Building2 },
+                      { id: 'profil', label: 'Edit Profil & GPS', icon: Building2 },
                       { id: 'testimoni', label: 'Testimoni & Alumni', icon: MessageSquareQuote },
                       { id: 'menu', label: 'Kontrol Menu', icon: SlidersHorizontal },
-                      { id: 'data', label: 'PPDB, Berita & Buku', icon: BookOpen },
+                      { id: 'siswa_guru', label: 'Siswa, Guru & Jadwal', icon: Users },
+                      { id: 'ekskul', label: 'Ekstrakurikuler', icon: Activity },
+                      { id: 'data', label: 'PPDB, Berita & Drive', icon: BookOpen },
                     ] as const
                   ).map((sub) => {
                     const Icon = sub.icon;
@@ -2406,7 +3968,7 @@ export function AcademicPortal({
                 </div>
               </div>
 
-              {adminSubTab !== 'data' ? (
+              {adminSubTab !== 'data' && adminSubTab !== 'siswa_guru' && adminSubTab !== 'ekskul' ? (
                 <form
                   onSubmit={handleSaveAppearance}
                   className={`space-y-8 border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
@@ -3390,6 +4952,81 @@ export function AcademicPortal({
                             />
                           </div>
                         </div>
+
+                        {/* Kalibrasi Koordinat GPS Kampus untuk Presensi 50 Meter */}
+                        <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                                Titik Koordinat GPS Kampus (Radius Presensi 50 Meter)
+                              </p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                Tetapkan koordinat tepat lokasi gedung madrasah agar siswa bisa absen dengan selfie dalam radius 50m.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void fetchGpsLocation()
+                                  .then((coords) =>
+                                    setDraftAppearance((prev) => ({
+                                      ...prev,
+                                      campusLat: Number(coords.lat.toFixed(6)),
+                                      campusLng: Number(coords.lng.toFixed(6)),
+                                    }))
+                                  )
+                                  .catch((err) =>
+                                    setFeedback({
+                                      type: 'err',
+                                      text: err instanceof Error ? err.message : 'Gagal mengambil GPS perangkat.',
+                                    })
+                                  )
+                              }
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                            >
+                              <Compass className="h-3.5 w-3.5" />
+                              <span>Kalibrasi dari GPS Sekarang</span>
+                            </button>
+                          </div>
+                          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                                Latitude Kampus
+                              </label>
+                              <input
+                                type="number"
+                                step="any"
+                                value={draftAppearance.campusLat ?? ''}
+                                onChange={(e) =>
+                                  setDraftAppearance((prev) => ({
+                                    ...prev,
+                                    campusLat: e.target.value ? Number(e.target.value) : undefined,
+                                  }))
+                                }
+                                placeholder="-6.836821"
+                                className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                                Longitude Kampus
+                              </label>
+                              <input
+                                type="number"
+                                step="any"
+                                value={draftAppearance.campusLng ?? ''}
+                                onChange={(e) =>
+                                  setDraftAppearance((prev) => ({
+                                    ...prev,
+                                    campusLng: e.target.value ? Number(e.target.value) : undefined,
+                                  }))
+                                }
+                                placeholder="107.482913"
+                                className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                              />
+                            </div>
+                          </div>
+                        </div>
                       </div>
                     </div>
                   )}
@@ -3611,6 +5248,8 @@ export function AcademicPortal({
                             { key: 'ppdb', group: 'Menu Publik' },
                             { key: 'berita', group: 'Menu Publik' },
                             { key: 'testimoni', group: 'Menu Publik' },
+                            { key: 'ekstrakurikuler', group: 'Menu Publik' },
+                            { key: 'monitoring', group: 'Menu Orang Tua' },
                             { key: 'presensi', group: 'Portal Akademik' },
                             { key: 'nilai', group: 'Portal Akademik' },
                             { key: 'perpustakaan', group: 'Portal Akademik' },
@@ -3694,8 +5333,613 @@ export function AcademicPortal({
                     </button>
                   </div>
                 </form>
+              ) : adminSubTab === 'siswa_guru' ? (
+                <div className="space-y-6">
+                  {/* 1. Data Siswa CRUD */}
+                  <div
+                    className={`border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+                  >
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                      Kelola Data Siswa ({adminStudents.length})
+                    </h3>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      Tambahkan atau perbarui data siswa (Kelas, Tanggal Lahir, Password Login Aplikasi, dan Foto Profil).
+                    </p>
+
+                    <form onSubmit={handleAdminSaveStudent} className="mt-4 grid gap-3 sm:grid-cols-3">
+                      <input
+                        type="text"
+                        required
+                        value={stuName}
+                        onChange={(e) => setStuName(e.target.value)}
+                        placeholder="Nama Lengkap Siswa"
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <input
+                        type="email"
+                        required
+                        value={stuEmail}
+                        onChange={(e) => setStuEmail(e.target.value)}
+                        placeholder="Email Login Siswa"
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        required
+                        value={stuNis}
+                        onChange={(e) => setStuNis(e.target.value)}
+                        placeholder="NIS (Nomor Induk Siswa)"
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        required
+                        value={stuClass}
+                        onChange={(e) => setStuClass(e.target.value)}
+                        placeholder="Kelas (misal XI IPA 1)"
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <div>
+                        <input
+                          type="date"
+                          required
+                          value={stuDob}
+                          onChange={(e) => setStuDob(e.target.value)}
+                          title="Tanggal Lahir Siswa"
+                          className="min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        />
+                      </div>
+                      <input
+                        type="password"
+                        required={!editingStudentId}
+                        value={stuPassword}
+                        onChange={(e) => setStuPassword(e.target.value)}
+                        placeholder={
+                          editingStudentId
+                            ? 'Password baru (kosongkan jika tetap)'
+                            : 'Password Login Aplikasi (min. 6 karakter)'
+                        }
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <div className="sm:col-span-2">
+                        <ImagePickerField
+                          label="Foto Profil Siswa"
+                          value={stuPhotoUrl}
+                          onChange={setStuPhotoUrl}
+                          token={token}
+                        />
+                      </div>
+                      <div className="flex items-end gap-2">
+                        <button
+                          type="submit"
+                          className={`inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg px-4 text-xs font-semibold ${tokens.primaryBtn}`}
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>{editingStudentId ? 'Simpan Edit Siswa' : 'Tambah Siswa'}</span>
+                        </button>
+                        {editingStudentId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingStudentId(null);
+                              setStuName('');
+                              setStuEmail('');
+                              setStuNis('');
+                              setStuPassword('');
+                            }}
+                            className="min-h-[40px] rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:text-slate-300"
+                          >
+                            Batal
+                          </button>
+                        )}
+                      </div>
+                    </form>
+
+                    <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
+                      {adminStudents.map((s) => (
+                        <div key={s.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+                          <div className="flex items-center gap-3">
+                            <img
+                              src={s.photoUrl}
+                              alt={s.name}
+                              className="h-10 w-10 rounded-lg border border-slate-200 object-cover dark:border-slate-700"
+                            />
+                            <div>
+                              <p className="font-semibold text-slate-900 dark:text-white">
+                                {s.name} · <span className="font-mono text-emerald-700 dark:text-emerald-400">{s.className}</span>
+                              </p>
+                              <p className="text-slate-500 dark:text-slate-400">
+                                NIS {s.nis} · Tgl Lahir {s.dateOfBirth} · {s.email}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingStudentId(s.id);
+                                setStuName(s.name);
+                                setStuEmail(s.email);
+                                setStuNis(s.nis);
+                                setStuClass(s.className);
+                                setStuDob(s.dateOfBirth);
+                                setStuPhotoUrl(s.photoUrl);
+                                setStuPassword('');
+                              }}
+                              className="rounded border border-slate-300 px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAdminDeleteStudent(s.id)}
+                              className="inline-flex items-center gap-1 text-red-600 hover:underline dark:text-red-400"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Hapus</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 2. Data Guru CRUD */}
+                  <div
+                    className={`border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+                  >
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                      Kelola Data Guru & Konselor BK ({adminTeachers.length})
+                    </h3>
+                    <form onSubmit={handleAdminSaveTeacher} className="mt-4 grid gap-3 sm:grid-cols-3">
+                      <input
+                        type="text"
+                        required
+                        value={tchName}
+                        onChange={(e) => setTchName(e.target.value)}
+                        placeholder="Nama Lengkap & Gelar Guru"
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <input
+                        type="email"
+                        required
+                        value={tchEmail}
+                        onChange={(e) => setTchEmail(e.target.value)}
+                        placeholder="Email Login Guru"
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        required
+                        value={tchNip}
+                        onChange={(e) => setTchNip(e.target.value)}
+                        placeholder="NIP / NUPTK"
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        required
+                        value={tchSubject}
+                        onChange={(e) => setTchSubject(e.target.value)}
+                        placeholder="Mata Pelajaran / Bidang"
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <input
+                        type="password"
+                        required={!editingTeacherId}
+                        value={tchPassword}
+                        onChange={(e) => setTchPassword(e.target.value)}
+                        placeholder={editingTeacherId ? 'Password baru (opsional)' : 'Password Login Guru (min. 6)'}
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <label className="flex min-h-[38px] items-center gap-2 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-700 dark:border-slate-800 dark:text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={tchIsBk}
+                          onChange={(e) => setTchIsBk(e.target.checked)}
+                          className="h-4 w-4 rounded border-slate-300 text-emerald-700"
+                        />
+                        <span>Konselor / Guru BK</span>
+                      </label>
+                      <div className="sm:col-span-2">
+                        <ImagePickerField
+                          label="Foto Profil Guru"
+                          value={tchPhotoUrl}
+                          onChange={setTchPhotoUrl}
+                          token={token}
+                        />
+                      </div>
+                      <div className="flex items-end gap-2">
+                        <button
+                          type="submit"
+                          className={`inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg px-4 text-xs font-semibold ${tokens.primaryBtn}`}
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>{editingTeacherId ? 'Simpan Edit Guru' : 'Tambah Guru'}</span>
+                        </button>
+                        {editingTeacherId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingTeacherId(null);
+                              setTchName('');
+                              setTchEmail('');
+                              setTchNip('');
+                              setTchSubject('');
+                              setTchPassword('');
+                            }}
+                            className="min-h-[40px] rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:text-slate-300"
+                          >
+                            Batal
+                          </button>
+                        )}
+                      </div>
+                    </form>
+
+                    <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
+                      {adminTeachers.map((t) => (
+                        <div key={t.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+                          <div className="flex items-center gap-3">
+                            <img
+                              src={t.photoUrl}
+                              alt={t.name}
+                              className="h-10 w-10 rounded-lg border border-slate-200 object-cover dark:border-slate-700"
+                            />
+                            <div>
+                              <p className="font-semibold text-slate-900 dark:text-white">
+                                {t.name} {t.isBkCounselor ? '· Guru BK' : ''}
+                              </p>
+                              <p className="text-slate-500 dark:text-slate-400">
+                                {t.subject} · NIP {t.nip} · {t.email}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingTeacherId(t.id);
+                                setTchName(t.name);
+                                setTchEmail(t.email);
+                                setTchNip(t.nip);
+                                setTchSubject(t.subject);
+                                setTchIsBk(t.isBkCounselor);
+                                setTchPhotoUrl(t.photoUrl);
+                                setTchPassword('');
+                              }}
+                              className="rounded border border-slate-300 px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAdminDeleteTeacher(t.id)}
+                              className="inline-flex items-center gap-1 text-red-600 hover:underline dark:text-red-400"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Hapus</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 3. Jadwal Kegiatan CRUD */}
+                  <div
+                    className={`border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+                  >
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                      Kelola Jadwal Kegiatan & Pembelajaran ({adminSchedules.length})
+                    </h3>
+                    <form onSubmit={handleAdminSaveSchedule} className="mt-4 grid gap-3 sm:grid-cols-3">
+                      <input
+                        type="text"
+                        required
+                        value={schTitle}
+                        onChange={(e) => setSchTitle(e.target.value)}
+                        placeholder="Nama Kegiatan / Mata Pelajaran"
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <select
+                        value={schCategory}
+                        onChange={(e) => setSchCategory(e.target.value as ActivityScheduleItem['category'])}
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      >
+                        <option value="Pembelajaran">Pembelajaran</option>
+                        <option value="Kegiatan Madrasah">Kegiatan Madrasah</option>
+                        <option value="Ujian & Asesmen">Ujian & Asesmen</option>
+                        <option value="Ekstrakurikuler">Ekstrakurikuler</option>
+                      </select>
+                      <input
+                        type="text"
+                        required
+                        value={schDayOrDate}
+                        onChange={(e) => setSchDayOrDate(e.target.value)}
+                        placeholder="Hari / Tanggal (misal Senin)"
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        required
+                        value={schTimeRange}
+                        onChange={(e) => setSchTimeRange(e.target.value)}
+                        placeholder="Waktu (07:30 – 09:00 WIB)"
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        required
+                        value={schRoom}
+                        onChange={(e) => setSchRoom(e.target.value)}
+                        placeholder="Ruang / Lokasi"
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        required
+                        value={schPicName}
+                        onChange={(e) => setSchPicName(e.target.value)}
+                        placeholder="Penanggung Jawab / Guru"
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        value={schTargetClass}
+                        onChange={(e) => setSchTargetClass(e.target.value)}
+                        placeholder="Kelas Sasaran (misal Semua Kelas)"
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 sm:col-span-2 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="submit"
+                          className={`inline-flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-lg px-3 text-xs font-semibold ${tokens.primaryBtn}`}
+                        >
+                          <Calendar className="h-3.5 w-3.5" />
+                          <span>{editingScheduleId ? 'Simpan Jadwal' : 'Tambah Jadwal'}</span>
+                        </button>
+                        {editingScheduleId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingScheduleId(null);
+                              setSchTitle('');
+                            }}
+                            className="min-h-[38px] rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:text-slate-300"
+                          >
+                            Batal
+                          </button>
+                        )}
+                      </div>
+                    </form>
+
+                    <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
+                      {adminSchedules.map((sch) => (
+                        <div key={sch.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
+                          <div>
+                            <p className="font-semibold text-slate-900 dark:text-white">
+                              {sch.title} · <span className={tokens.primaryText}>{sch.category}</span>
+                            </p>
+                            <p className="text-slate-500 dark:text-slate-400">
+                              {sch.dayOrDate} ({sch.timeRange}) · {sch.room} · PJ: {sch.picName} · {sch.targetClass}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingScheduleId(sch.id);
+                                setSchTitle(sch.title);
+                                setSchCategory(sch.category);
+                                setSchDayOrDate(sch.dayOrDate);
+                                setSchTimeRange(sch.timeRange);
+                                setSchRoom(sch.room);
+                                setSchPicName(sch.picName);
+                                setSchTargetClass(sch.targetClass);
+                              }}
+                              className="rounded border border-slate-300 px-2.5 py-1 font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAdminDeleteSchedule(sch.id)}
+                              className="text-red-600 hover:underline dark:text-red-400"
+                            >
+                              Hapus
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ) : adminSubTab === 'ekskul' ? (
+                <div className="space-y-6">
+                  <div
+                    className={`border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+                  >
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                      Kelola Menu Ekstrakurikuler Madrasah ({adminEkskulList.length})
+                    </h3>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      Tambah ekstrakurikuler baru, unggah gambar kegiatan, serta edit informasi pembina dan jadwal.
+                    </p>
+
+                    <form onSubmit={handleAdminSaveEkskul} className="mt-4 grid gap-3 sm:grid-cols-2">
+                      <input
+                        type="text"
+                        required
+                        value={ekskulName}
+                        onChange={(e) => setEkskulName(e.target.value)}
+                        placeholder="Nama Ekstrakurikuler"
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <select
+                        value={ekskulCategory}
+                        onChange={(e) => setEkskulCategory(e.target.value as ExtracurricularItem['category'])}
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      >
+                        <option value="Keagamaan">Keagamaan</option>
+                        <option value="Sains & Teknologi">Sains & Teknologi</option>
+                        <option value="Olahraga & Bela Diri">Olahraga & Bela Diri</option>
+                        <option value="Seni & Literasi">Seni & Literasi</option>
+                        <option value="Kepemimpinan">Kepemimpinan</option>
+                      </select>
+                      <input
+                        type="text"
+                        required
+                        value={ekskulCoach}
+                        onChange={(e) => setEkskulCoach(e.target.value)}
+                        placeholder="Nama Pembina / Pelatih"
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        required
+                        value={ekskulSchedule}
+                        onChange={(e) => setEkskulSchedule(e.target.value)}
+                        placeholder="Jadwal Latihan (misal Sabtu · 14:00 WIB)"
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        value={ekskulLocation}
+                        onChange={(e) => setEkskulLocation(e.target.value)}
+                        placeholder="Lokasi Kegiatan"
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 sm:col-span-2 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <div className="sm:col-span-2">
+                        <ImagePickerField
+                          label="Gambar / Foto Kegiatan Ekstrakurikuler"
+                          value={ekskulImage}
+                          onChange={setEkskulImage}
+                          token={token}
+                        />
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={ekskulDesc}
+                        onChange={(e) => setEkskulDesc(e.target.value)}
+                        placeholder="Deskripsi singkat program dan prestasi ekstrakurikuler..."
+                        className="rounded-lg border border-slate-300 bg-white p-2.5 text-xs text-slate-900 sm:col-span-2 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <div className="flex gap-2 sm:col-span-2">
+                        <button
+                          type="submit"
+                          className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-5 text-xs font-semibold ${tokens.primaryBtn}`}
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>{editingEkskulId ? 'Simpan Edit Ekstrakurikuler' : 'Tambah Ekstrakurikuler'}</span>
+                        </button>
+                        {editingEkskulId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingEkskulId(null);
+                              setEkskulName('');
+                              setEkskulCoach('');
+                              setEkskulDesc('');
+                            }}
+                            className="min-h-[40px] rounded-lg border border-slate-300 px-4 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:text-slate-300"
+                          >
+                            Batal
+                          </button>
+                        )}
+                      </div>
+                    </form>
+
+                    <div className="mt-5 grid gap-4 sm:grid-cols-2">
+                      {adminEkskulList.map((ek) => (
+                        <div
+                          key={ek.id}
+                          className="flex gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-800"
+                        >
+                          <img
+                            src={ek.imageUrl}
+                            alt={ek.name}
+                            className="h-20 w-24 shrink-0 rounded-lg border border-slate-200 object-cover dark:border-slate-700"
+                          />
+                          <div className="min-w-0 flex-1 text-xs">
+                            <p className={`font-semibold ${tokens.primaryText}`}>{ek.category}</p>
+                            <p className="truncate font-bold text-slate-900 dark:text-white">{ek.name}</p>
+                            <p className="text-slate-500">Pembina: {ek.coach}</p>
+                            <div className="mt-2 flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingEkskulId(ek.id);
+                                  setEkskulName(ek.name);
+                                  setEkskulCategory(ek.category);
+                                  setEkskulCoach(ek.coach);
+                                  setEkskulSchedule(ek.schedule);
+                                  setEkskulLocation(ek.location);
+                                  setEkskulDesc(ek.description);
+                                  setEkskulImage(ek.imageUrl);
+                                }}
+                                className="rounded border border-slate-300 px-2.5 py-0.5 font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleAdminDeleteEkskul(ek.id)}
+                                className="text-red-600 hover:underline dark:text-red-400"
+                              >
+                                Hapus
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
               ) : (
                 <div className="space-y-6">
+                  {/* Pusat Rekap & Backup ke Google Drive */}
+                  <div
+                    className={`border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div>
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                          Simpan Seluruh Rekap & Foto Selfie ke Google Drive
+                        </h3>
+                        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                          Cadangkan seluruh foto selfie presensi, rekap persentase kehadiran CSV, data siswa/guru, jadwal, serta nilai ke folder Google Drive Anda.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {!googleConnected ? (
+                          <GoogleSignInButton onClick={handleConnectGoogleDrive} label="Sign in with Google" />
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setShowFullDriveConfirm(true)}
+                            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold ${tokens.primaryBtn}`}
+                          >
+                            <CloudUpload className="h-4 w-4" />
+                            <span>Simpan Rekap & Foto Selfie ke Drive</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {driveFolderUrl && (
+                      <p className="mt-3 text-xs">
+                        <a
+                          href={driveFolderUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={`inline-flex items-center gap-1 font-semibold underline ${tokens.primaryText}`}
+                        >
+                          <span>Buka Folder Rekap di Google Drive</span>
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      </p>
+                    )}
+                  </div>
+
                   {/* Akses Cepat Modul Akademik untuk Admin */}
                   <div
                     className={`border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
@@ -3927,6 +6171,74 @@ export function AcademicPortal({
           )}
         </div>
       </div>
+
+      {/* Confirmation Modal: Upload Single Attendance Selfie to Google Drive */}
+      {pendingSelfieDriveRecord && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4">
+          <div
+            className={`w-full max-w-md border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+          >
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              Konfirmasi Simpan Foto Selfie ke Google Drive
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              Foto selfie presensi <strong>{pendingSelfieDriveRecord.studentName}</strong> ({pendingSelfieDriveRecord.date}) akan diunggah ke folder <strong>Rekap MAS Uswatun Hasanah / Foto Selfie Presensi</strong> di akun Google Drive <strong>{googleEmail || 'terhubung'}</strong>.
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={driveSyncing}
+                onClick={() => setPendingSelfieDriveRecord(null)}
+                className="min-h-[38px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={driveSyncing}
+                onClick={handleConfirmUploadSingleSelfie}
+                className={`min-h-[38px] rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-60 ${tokens.primaryBtn}`}
+              >
+                {driveSyncing ? 'Mengunggah...' : 'Konfirmasi & Unggah'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Modal: Backup All Recap Data & Selfies to Google Drive */}
+      {showFullDriveConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4">
+          <div
+            className={`w-full max-w-md border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 ${cardRadius}`}
+          >
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              Konfirmasi Cadangkan Seluruh Rekap ke Google Drive
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              Sistem akan mengunggah seluruh foto selfie presensi, file CSV rekap monitoring kehadiran, data master siswa/guru, serta arsip JSON lengkap ke akun Google <strong>{googleEmail || 'terhubung'}</strong>.
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={driveSyncing}
+                onClick={() => setShowFullDriveConfirm(false)}
+                className="min-h-[38px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={driveSyncing}
+                onClick={handleConfirmFullDriveBackup}
+                className={`min-h-[38px] rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-60 ${tokens.primaryBtn}`}
+              >
+                {driveSyncing ? 'Mengunggah...' : 'Konfirmasi & Unggah'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
